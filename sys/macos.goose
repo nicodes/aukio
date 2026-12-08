@@ -20,6 +20,8 @@ extern "aukio_libc" {
     fn sigprocmask(how: i32, set: u8[128]&, old: u8[128]&) -> i32;
     fn sigprocmask_get(how: i32, set: u64, old: u8[128]&) -> i32 = "sigprocmask";
     fn signal(sig: i32, handler: u64) -> u64;
+    fn sigpending(set: u8[128]&) -> i32;
+    fn sigwait(set: u8[128]&, sig: i32&) -> i32;
     fn clock_gettime_nsec_np(id: i32) -> u64;
     fn __error() -> u64;
     fn peek_i32(dst: i32&, src: u64, n: u64) -> u64 = "memcpy";
@@ -43,6 +45,9 @@ var kq: i32 = -1;
 var wanted: u64 = 0;
 // Signals whose wait ended but that stay blocked until the next wait, so one that arrives while a task is between two
 // waits stays pending for the next instead of being lost to the default action.
+// Signals that arrived while nothing waited for them and were found pending when a task began to wait: reported by the
+// next wait, because kqueue only counts deliveries after the registration.
+var late:       u64      = 0;
 var released:   u64      = 0;
 var original:   u64      = 0;
 var events_buf: u8[2048] = [0; 2048];
@@ -73,6 +78,14 @@ fn put_change(slot: i64, ident: u64, filter: i64, flags: i64, udata: u64) {
 fn apply(n: i32) -> i32 { return kevent_change(kq, change_buf, n, 0, 0, 0); }
 
 fn get64mask(b: u8[128]&) -> u64 {
+    var v: u64 = 0;
+    for i in 8 { v = v | ((b[i] as u64) << (8 * i)); }
+    return v;
+}
+
+var pend_buf: u8[128] = [0; 128];
+
+fn get_le_mask(b: u8[128]&) -> u64 {
     var v: u64 = 0;
     for i in 8 { v = v | ((b[i] as u64) << (8 * i)); }
     return v;
@@ -149,6 +162,13 @@ fn signal_begin(signo: i32) {
     sigprocmask(1, mask_buf, old_buf);
     put_change(0, signo as u64, EVFILT_SIGNAL, EV_ADD | EV_CLEAR, 0);
     apply(1);
+    sigpending(pend_buf);
+    if get_le_mask(pend_buf) & signal_bit(signo) != 0 {
+        put64mask(mask_buf, signal_bit(signo));
+        var got: i32 = 0;
+        sigwait(mask_buf, got);
+        late = late | signal_bit(signo);
+    }
 }
 
 // The wait ended: stop the reports and unblock the signal, unless the process had it blocked to begin with.
@@ -184,7 +204,16 @@ fn resize_end() {}
 fn wait(until: i64) {
     settle_signals();
     var n: i32 = 0;
-    if until == aukio::NO_DEADLINE {
+    if late != 0 {
+        // Report the signals found pending first, and do not sleep: there is already something to run.
+        let now = late & wanted;
+        late = 0;
+        for signo in 64 {
+            if now & signal_bit((signo + 1) as i32) != 0 { aukio::detail_os_signal((signo + 1) as i32); }
+        }
+        var zero = Timespec { 0, 0 };
+        n = kevent_wait(kq, 0, 0, events_buf, 64, zero);
+    } else if until == aukio::NO_DEADLINE {
         n = kevent_forever(kq, 0, 0, events_buf, 64, 0);
     } else {
         var d = until - clock_ns();
