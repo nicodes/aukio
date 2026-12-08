@@ -45,9 +45,6 @@ var kq: i32 = -1;
 var wanted: u64 = 0;
 // Signals whose wait ended but that stay blocked until the next wait, so one that arrives while a task is between two
 // waits stays pending for the next instead of being lost to the default action.
-// Signals that arrived while nothing waited for them and were found pending when a task began to wait: reported by the
-// next wait, because kqueue only counts deliveries after the registration.
-var late:       u64      = 0;
 var released:   u64      = 0;
 var original:   u64      = 0;
 var events_buf: u8[2048] = [0; 2048];
@@ -162,13 +159,6 @@ fn signal_begin(signo: i32) {
     sigprocmask(1, mask_buf, old_buf);
     put_change(0, signo as u64, EVFILT_SIGNAL, EV_ADD | EV_CLEAR, 0);
     apply(1);
-    sigpending(pend_buf);
-    if get_le_mask(pend_buf) & signal_bit(signo) != 0 {
-        put64mask(mask_buf, signal_bit(signo));
-        var got: i32 = 0;
-        sigwait(mask_buf, got);
-        late = late | signal_bit(signo);
-    }
 }
 
 // The wait ended: stop the reports and unblock the signal, unless the process had it blocked to begin with.
@@ -176,14 +166,6 @@ fn signal_end(signo: i32) {
     wanted = wanted & ~signal_bit(signo);
     put_change(0, signo as u64, EVFILT_SIGNAL, EV_DELETE, 0);
     apply(1);
-    // The report did not consume the blocked signal: take it now, so the next wait does not find it pending and report
-    // the same delivery twice.
-    sigpending(pend_buf);
-    if get_le_mask(pend_buf) & signal_bit(signo) != 0 {
-        put64mask(mask_buf, signal_bit(signo));
-        var got: i32 = 0;
-        sigwait(mask_buf, got);
-    }
     released = released | signal_bit(signo);
 }
 
@@ -195,6 +177,28 @@ fn settle_signals() {
     if free == 0 { return; }
     put64mask(mask_buf, free);
     sigprocmask(2, mask_buf, old_buf);
+}
+
+// The awaited signals that are pending now.
+fn pending_wanted() -> u64 {
+    if wanted == 0 { return 0; }
+    sigpending(pend_buf);
+    return get_le_mask(pend_buf) & wanted;
+}
+
+// Reports each awaited signal that is pending, once: taking it out of the pending set is what makes it once.
+fn deliver_pending() {
+    let found = pending_wanted();
+    if found == 0 { return; }
+    for i in 64 {
+        let signo = (i + 1) as i32;
+        if found & signal_bit(signo) != 0 {
+            put64mask(mask_buf, signal_bit(signo));
+            var got: i32 = 0;
+            sigwait(mask_buf, got);
+            aukio::detail_os_signal(signo);
+        }
+    }
 }
 
 // The window-size signal reports a resize.
@@ -214,13 +218,9 @@ fn resize_end() {}
 fn wait(until: i64) {
     settle_signals();
     var n: i32 = 0;
-    if late != 0 {
-        // Report the signals found pending first, and do not sleep: there is already something to run.
-        let now = late & wanted;
-        late = 0;
-        for signo in 64 {
-            if now & signal_bit((signo + 1) as i32) != 0 { aukio::detail_os_signal((signo + 1) as i32); }
-        }
+    // A blocked signal stays pending whether or not kqueue still has it registered, so the pending set is the truth: a
+    // signal found pending now is reported without sleeping, and kqueue's own report only wakes the wait.
+    if pending_wanted() != 0 {
         var zero = Timespec { 0, 0 };
         n = kevent_wait(kq, 0, 0, events_buf, 64, zero);
     } else if until == aukio::NO_DEADLINE {
@@ -231,7 +231,10 @@ fn wait(until: i64) {
         var ts = Timespec { d / 1000000000, d % 1000000000 };
         n = kevent_wait(kq, 0, 0, events_buf, 64, ts);
     }
-    if n <= 0 { return; }
+    if n <= 0 {
+        deliver_pending();
+        return;
+    }
     for k in n {
         let at = (k as i64) * 32;
         let ident = get_le(events_buf, at, 8);
@@ -239,7 +242,7 @@ fn wait(until: i64) {
         let flags = get_le(events_buf, at + 10, 2) as i64;
         let udata = get_le(events_buf, at + 24, 8);
         if filter == 65530 {
-            aukio::detail_os_signal(ident as i32);
+            // Only a wake-up: deliver_pending reports the signal.
         } else {
             var bits: u8 = 0;
             if filter == 65535 {
@@ -253,4 +256,5 @@ fn wait(until: i64) {
             aukio::detail_os_event(udata, bits);
         }
     }
+    deliver_pending();
 }
