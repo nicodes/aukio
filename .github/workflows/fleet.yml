@@ -1,0 +1,167 @@
+name: fleet-pin
+on:
+  push:
+    branches: [spike/fleet-pin]
+  workflow_dispatch:
+
+env:
+  GOOSE_REF: 052dc6ff8d749decc0346ee1bb73dc2772385115
+  MISE_DISABLE_TOOLS: github:aardappel/goose
+  MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+
+jobs:
+  fleet:
+    name: fleet (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: aardappel/goose
+          ref: ${{ env.GOOSE_REF }}
+          path: goose-src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with: { repository: aviorstudio/termcade, path: fleet/termcade, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { repository: nicodes/loon, path: fleet/loon, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { repository: nicodes/emden, path: fleet/emden, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { repository: nicodes/riffle, path: fleet/riffle, persist-credentials: false }
+      - name: Fleet revisions
+        run: for r in termcade loon emden riffle; do echo "$r $(git -C fleet/$r rev-parse HEAD)"; done
+
+      # SDL3 (built from source by the gfx package) needs X11 or Wayland headers at configure time.
+      - name: Linux packages for SDL3 and the Goose build
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config libx11-dev libxext-dev \
+            libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxss-dev libxtst-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdrm-dev libgbm-dev libudev-dev libdbus-1-dev libasound2-dev \
+            libpulse-dev libpipewire-0.3-dev
+      - name: macOS Ninja
+        if: runner.os == 'macOS'
+        run: brew install ninja
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Build Goose at the pin
+        run: |
+          SECONDS=0
+          cmake --version; ninja --version || true
+          cmake -S goose-src -B goose-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build goose-build
+          echo "TIMING goose-build ${SECONDS}s"
+          echo "$GITHUB_WORKSPACE/goose-build" >> "$GITHUB_PATH"
+          "$GITHUB_WORKSPACE/goose-build/goose" --version
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+        with:
+          version: "2026.11.7"
+          cache: false
+          install: false
+      - name: Toolchain
+        run: |
+          which goose; goose --version
+          mise --version
+
+      - name: emden check
+        if: always()
+        working-directory: fleet/emden
+        run: mise run check
+      - name: loon check
+        if: always()
+        working-directory: fleet/loon
+        run: mise run check
+
+      - name: riffle setup
+        if: always()
+        working-directory: fleet/riffle
+        run: mise run setup
+      - name: riffle audio fetch (goose fetch playback.goose)
+        if: always()
+        working-directory: fleet/riffle
+        run: |
+          SECONDS=0
+          mise exec -- goose fetch playback.goose
+          echo "TIMING riffle-audio-fetch ${SECONDS}s"
+      - name: riffle audio first build (tests/playback.goose)
+        if: always()
+        working-directory: fleet/riffle
+        run: |
+          SECONDS=0
+          mise exec -- goose run --offline --debug tests/playback.goose
+          echo "TIMING riffle-audio-first-build ${SECONDS}s"
+      - name: riffle build (native examples incl. dummy audio play)
+        if: always()
+        working-directory: fleet/riffle
+        run: mise run build
+      - name: riffle test
+        if: always()
+        working-directory: fleet/riffle
+        run: mise run test
+
+      - name: termcade setup
+        if: always()
+        working-directory: fleet/termcade
+        run: |
+          SECONDS=0
+          mise run setup
+          echo "TIMING termcade-setup ${SECONDS}s"
+      - name: termcade sound first build (tests/sound.goose)
+        if: always()
+        working-directory: fleet/termcade
+        run: |
+          SECONDS=0
+          mise exec -- goose run --offline --debug tests/sound.goose
+          echo "TIMING termcade-sound-first-build ${SECONDS}s"
+      - name: termcade build
+        if: always()
+        working-directory: fleet/termcade
+        run: mise run build
+      - name: termcade test
+        if: always()
+        working-directory: fleet/termcade
+        run: mise run test
+      - name: termcade installer test
+        if: always() && runner.os != 'Windows'
+        working-directory: fleet/termcade
+        run: mise exec -- python tests/test_installer.py
+
+  # Riffle's audio path on Linux with NO SDL development packages: records what a bare runner does.
+  linux-audio-bare:
+    name: riffle audio without SDL packages (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: aardappel/goose
+          ref: ${{ env.GOOSE_REF }}
+          path: goose-src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with: { repository: nicodes/riffle, path: fleet/riffle, persist-credentials: false }
+      - name: Build Goose
+        run: |
+          cmake -S goose-src -B goose-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build goose-build
+      - name: Riffle audio with a bare runner
+        working-directory: fleet/riffle
+        run: |
+          export PATH="$GITHUB_WORKSPACE/goose-build:$PATH" GOOSE_HOME="$PWD/.goose-home"
+          dpkg -l | grep -c -E 'libx11-dev|libwayland-dev' || true
+          goose fetch playback.goose
+          SECONDS=0
+          goose run --offline --debug tests/playback.goose; rc=$?
+          echo "TIMING bare ${SECONDS}s rc=$rc"
+          exit $rc
