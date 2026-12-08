@@ -246,6 +246,19 @@ fn detail_turn<TT>(tasks: TT&) -> i64 {
 
 fn detail_has_ready() -> bool { return detail_ready.len > detail_ready_head; }
 
+// The three steps of a poll, kept apart so a caller can run them separately (the game-loop API may split them):
+// 1. `detail_turn` runs the tasks that are ready; 2. `detail_step_timers` fires the timers that are due and makes their
+// tasks ready; 3. `detail_step_wait` waits in the operating system, until the deadline or until it reports something,
+// and wakes what it reports. None of them decides how long a frame is; that is the caller's.
+fn detail_step_timers() {
+    detail_clock_refresh();
+    detail_wheel_advance(detail_now_ns);
+}
+
+fn detail_step_wait(deadline_ns: i64) {
+    detail_os_block(deadline_ns);
+}
+
 // Runs the tasks on the operating system until none is left: ready tasks run, due timers fire, and when nothing is
 // ready the loop waits in the operating system until the earliest timer, or until a source, signal or console the
 // tasks wait for reports something.
@@ -319,25 +332,23 @@ fn detail_poll_real<TT>(tasks: TT&, budget_ns: i64, pace: bool) -> i64 {
     var turns = 0;
     loop {
         if detail_live == 0 {
-            if pace && detail_now_ns < limit { detail_os_block(limit); }
+            if pace && detail_now_ns < limit { detail_step_wait(limit); }
             return 0;
         }
         if detail_has_ready() {
             detail_turn(tasks);
-            detail_clock_refresh();
-            detail_wheel_advance(detail_now_ns);
+            detail_step_timers();
             turns += 1;
             if turns >= 128 || detail_now_ns >= limit { return detail_live; }
             if turns % 61 == 0 { detail_os_poll_now(); }
             continue;
         }
-        detail_clock_refresh();
-        detail_wheel_advance(detail_now_ns);
+        detail_step_timers();
         if detail_has_ready() { continue; }
         if detail_now_ns >= limit { return detail_live; }
         var target = detail_wheel_next_deadline();
         if target > limit { target = limit; }
-        detail_os_block(target);
+        detail_step_wait(target);
     }
 }
 
