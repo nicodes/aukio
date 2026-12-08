@@ -1,5 +1,6 @@
 // A copy of a closed stream must stop the program instead of reaching whatever reuses its slot.
 import aukio from "../..";
+import platform.aukio;
 
 var io: u8[8] = [0; 8];
 

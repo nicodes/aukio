@@ -24,6 +24,8 @@ struct Pair { a: aukio::TcpStream, b: aukio::TcpStream }
 // seed makes the same run, byte for byte. Cells of an earlier run stay in the application's arrays; `reset` clears
 // those as well.
 fn use_sim(seed: i64) {
+    aukio::detail_real = false;
+    aukio::detail_os_reset();
     aukio::detail_state_reset();
     aukio::detail_source_reset();
     aukio::detail_sim_reset();
@@ -31,6 +33,19 @@ fn use_sim(seed: i64) {
     aukio::detail_budget_limit = 128;
     aukio::detail_budget = 128;
     aukio::detail_rng_seed(seed);
+}
+
+// Selects the operating-system backend (the default) and starts a new world: the clock reads 0 from now on, and every
+// task, timer, wait list and source is forgotten. Call it before spawning tasks, after a test used the simulation.
+fn use_os() {
+    aukio::detail_real = true;
+    aukio::detail_state_reset();
+    aukio::detail_source_reset();
+    aukio::detail_sim_reset();
+    aukio::detail_os_reset();
+    aukio::detail_now_ns = 0;
+    aukio::detail_budget_limit = 128;
+    aukio::detail_budget = 128;
 }
 
 // Starts a new world as `use_sim` does, and empties the application's task arrays as well.

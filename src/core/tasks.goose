@@ -228,6 +228,7 @@ fn detail_step<TT>(tasks: TT&, token: u64) {
 // Runs the tokens queued when the turn began, in order. Tokens woken meanwhile run on the next turn. Returns how many
 // tasks were resumed.
 fn detail_turn<TT>(tasks: TT&) -> i64 {
+    detail_clock_refresh();
     let end = detail_ready.len;
     var ran = 0;
     while detail_ready_head < end {
@@ -245,10 +246,53 @@ fn detail_turn<TT>(tasks: TT&) -> i64 {
 
 fn detail_has_ready() -> bool { return detail_ready.len > detail_ready_head; }
 
-// Runs every task until none is left. With no task ready the virtual clock jumps to the earliest deadline; when
-// nothing can ever run again the program stops with a task dump.
+// The three steps of a poll, kept apart so a caller can run them separately (the game-loop API may split them):
+// 1. `detail_turn` runs the tasks that are ready; 2. `detail_step_timers` fires the timers that are due and makes their
+// tasks ready; 3. `detail_step_wait` waits in the operating system, until the deadline or until it reports something,
+// and wakes what it reports. None of them decides how long a frame is; that is the caller's.
+fn detail_step_timers() {
+    detail_clock_refresh();
+    detail_wheel_advance(detail_now_ns);
+}
+
+fn detail_step_wait(deadline_ns: i64) {
+    detail_os_block(deadline_ns);
+}
+
+// Runs the tasks on the operating system until none is left: ready tasks run, due timers fire, and when nothing is
+// ready the loop waits in the operating system until the earliest timer, or until a source, signal or console the
+// tasks wait for reports something.
+fn detail_run_real<TT>(tasks: TT&) {
+    detail_clock_refresh();
+    detail_os_poll_now();
+    loop {
+        if detail_live == 0 { return; }
+        if detail_has_ready() {
+            detail_turn(tasks);
+            detail_clock_refresh();
+            detail_wheel_advance(detail_now_ns);
+            detail_turns_since_poll += 1;
+            if detail_turns_since_poll >= 61 { detail_os_poll_now(); }
+            continue;
+        }
+        detail_clock_refresh();
+        detail_wheel_advance(detail_now_ns);
+        if detail_has_ready() { continue; }
+        let next = detail_wheel_next_deadline();
+        if next == NO_DEADLINE && detail_os_waiting == 0 {
+            print("aukio::run: deadlock, every task waits for something that cannot happen");
+            dump(tasks);
+            assert(false);
+        }
+        detail_os_block(next);
+    }
+}
+
+// Runs every task until none is left. With the simulation backend, and no task ready, the virtual clock jumps to the
+// earliest deadline; when nothing can ever run again the program stops with a task dump.
 fn run<TT>(tasks: TT&) {
     check(tasks);
+    if detail_real { detail_run_real(tasks); return; }
     loop {
         if detail_live == 0 { return; }
         if detail_has_ready() {
@@ -274,7 +318,43 @@ fn run<TT>(tasks: TT&) {
 // budget by advancing the clock, as a real wait would. At most 128 turns run per call, so a loop of tasks that wake
 // each other cannot keep the caller from drawing its frame. This is the call a game or UI loop makes once per frame.
 fn poll_once<TT>(tasks: TT&, budget_ns: i64) -> i64 {
+    return detail_poll(tasks, budget_ns, true);
+}
+
+// `poll_once` on the operating system: polls it, runs what is ready, and waits for the next timer or report until
+// the budget is spent. `pace` false returns at once when no task is left instead of waiting out the budget.
+fn detail_poll_real<TT>(tasks: TT&, budget_ns: i64, pace: bool) -> i64 {
+    var allowed = budget_ns;
+    if allowed < 0 { allowed = 0; }
+    detail_clock_refresh();
+    let limit = detail_now_ns + allowed;
+    detail_os_poll_now();
+    var turns = 0;
+    loop {
+        if detail_live == 0 {
+            if pace && detail_now_ns < limit { detail_step_wait(limit); }
+            return 0;
+        }
+        if detail_has_ready() {
+            detail_turn(tasks);
+            detail_step_timers();
+            turns += 1;
+            if turns >= 128 || detail_now_ns >= limit { return detail_live; }
+            if turns % 61 == 0 { detail_os_poll_now(); }
+            continue;
+        }
+        detail_step_timers();
+        if detail_has_ready() { continue; }
+        if detail_now_ns >= limit { return detail_live; }
+        var target = detail_wheel_next_deadline();
+        if target > limit { target = limit; }
+        detail_step_wait(target);
+    }
+}
+
+fn detail_poll<TT>(tasks: TT&, budget_ns: i64, pace: bool) -> i64 {
     check(tasks);
+    if detail_real { return detail_poll_real(tasks, budget_ns, pace); }
     var allowed = budget_ns;
     if allowed < 0 { allowed = 0; }
     let limit = detail_now_ns + allowed;
@@ -317,13 +397,14 @@ fn shutdown<TT>(tasks: TT&, deadline_ms: i64) {
         }
         slot += 1;
     }
+    detail_clock_refresh();
     let limit = detail_now_ns + deadline_ms * 1000000;
     while detail_live > 0 && detail_now_ns < limit {
         let before = detail_now_ns;
-        poll_once(tasks, limit - detail_now_ns);
+        detail_poll(tasks, limit - detail_now_ns, false);
         // On the virtual clock, work that never waits takes no time, so a task that ignores the cancel and never
         // waits would never reach the deadline: each busy poll (up to 128 turns) costs 100 microseconds.
-        if detail_now_ns == before && detail_has_ready() {
+        if !detail_real && detail_now_ns == before && detail_has_ready() {
             detail_now_ns += 100000;
             detail_wheel_advance(detail_now_ns);
         }

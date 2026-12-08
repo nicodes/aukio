@@ -1,6 +1,7 @@
 // The timer wheel, sleeps and intervals on the virtual clock: exact wake times across every level, the 2^36 ms
 // boundary, removal, cascading, and the tick helpers.
 import aukio from "../..";
+import platform.aukio;
 
 coro fn sleeper(label: i64, ns: i64) yield aukio::Waits resume aukio::Event {
     aukio_sleep_ns(ns);

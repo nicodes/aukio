@@ -1,5 +1,6 @@
 // The wake protocol: the single-wake rule, eager removal, run-queue fairness and the per-resume operation budget.
 import aukio from "../..";
+import platform.aukio;
 
 struct Item { id: i64 }
 var chan = aukio::channel<Item>(1024);

@@ -1,0 +1,12 @@
+ok a sleep lasts its time
+woke 1
+woke 2
+woke 3
+ok timers wake in deadline order
+ok four ticks of 20 ms
+ok a timeout stops its child at the deadline
+ok a cancel wakes a sleeper at once
+woke 9
+ok poll_once spends its budget
+ok poll_once ran the due timer, 0 tasks left
+ok a zero budget does not wait
