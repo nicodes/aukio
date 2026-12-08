@@ -32,3 +32,10 @@ writer Err.Reset reader Err.Reset
 == closing wakes the peer
 reader Err.Closed handle after close 0
 held 0
+== a host plays one end of a stream without a task
+wrote 8 Err.Ok
+full: 0 Err.Again
+read 8 01234567
+empty: 0 Err.Again
+end of file: 0 Err.Ok
+held 0
