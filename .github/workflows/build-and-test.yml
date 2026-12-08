@@ -36,6 +36,7 @@ jobs:
       - uses: ./.github/actions/toolchain
       - run: mise run test:lint
       - run: mise run test:unit
+      - run: mise run test:sim
       - run: mise run test:security
 
   full:
@@ -66,3 +67,17 @@ jobs:
       - uses: ./.github/actions/toolchain
       - run: mise run build
       - run: mise run test
+
+  # Loon, Emden and Riffle (with audio) at their pinned release tags, built with this repository's pinned Goose, so a
+  # pin bump that breaks a sibling library fails here. Runs where the full matrix does, on Linux only.
+  fleet:
+    if: "${{ github.event_name != 'pull_request' || (github.event.pull_request.draft != true && contains(github.event.pull_request.labels.*.name, 'full-ci')) }}"
+    name: "Fleet libraries (linux-x64)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/toolchain
+      - run: mise run test:fleet
