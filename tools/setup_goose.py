@@ -61,7 +61,7 @@ def main():
     version = version_of(GOOSE)
     if not names_pin(version, commit):
         raise SystemExit(f"goose --version reports {version!r}, which does not name the pin {commit}")
-    print(f"Goose {version} (pin {commit})")
+    print(f"{version} (pin {commit})")
 
 
 if __name__ == "__main__":
