@@ -1,0 +1,4 @@
+*.goose text eol=lf
+*.build text eol=lf
+*.py text eol=lf
+*.out text eol=lf

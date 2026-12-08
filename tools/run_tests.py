@@ -1,0 +1,189 @@
+"""Run Aukio's Goose test programs and compare their output with tests/expected/*.out.
+
+    python tools/run_tests.py unit          # examples, layout and platform programs
+    python tools/run_tests.py security      # aborts and the platform generator's input checks
+    python tools/run_tests.py integration   # a consumer package importing Aukio
+
+Programs run on both Goose backends: in process (`goose run --debug`, TinyCC) and as native executables
+(`goose build --debug`, the system C compiler). Set AUKIO_NATIVE=0 to skip the native backend on a machine
+without a C compiler. An expected file may contain `{os}`, replaced by the operating system's name.
+"""
+
+from itertools import permutations
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from common import ARTIFACTS, EXE, ROOT, goose_binary, goose_env, os_name
+
+EXPECTED = ROOT / "tests" / "expected"
+NATIVE = os.environ.get("AUKIO_NATIVE", "1") != "0"
+TIMEOUT = 120
+
+# (program, arguments, expected output file, also run natively)
+UNIT = [
+    ("examples/hello/main.goose", [], "hello.out"),
+    ("examples/echo/main.goose", [], "echo.out"),
+    ("examples/gameloop/main.goose", [], "gameloop.out"),
+    ("examples/timeouts/main.goose", [], "timeouts.out"),
+    ("examples/channels/main.goose", [], "channels.out"),
+    ("tests/layout/app/main.goose", [], "layout.out"),
+    ("tests/platform/main.goose", ["{os}"], "platform.out"),
+]
+# (program, text the abort must print)
+ABORTS = [
+    ("tests/security/unknown_kind.goose", "task table has no array"),
+    ("tests/security/unfinished_result.goose", "has not finished"),
+]
+LAYOUT_IMPORTS = [
+    'import aukio from "../../..";',
+    'import luxor from "../luxor";',
+    "import platform.aukio;",
+    "import handlers;",
+]
+
+
+def expected_text(name):
+    return (EXPECTED / name).read_text(encoding="utf-8").replace("{os}", os_name())
+
+
+def execute(command, **kwargs):
+    done = subprocess.run([str(part) for part in command], cwd=ROOT, env=goose_env(), capture_output=True,
+                          text=True, timeout=TIMEOUT, **kwargs)
+    return done
+
+
+def check_output(label, done, want):
+    if done.returncode != 0:
+        raise AssertionError(f"{label} exited {done.returncode}\n{done.stdout}{done.stderr}")
+    if done.stdout != want:
+        raise AssertionError(f"{label} printed unexpected output\n--- expected\n{want}--- actual\n{done.stdout}{done.stderr}")
+
+
+def unit():
+    goose = goose_binary()
+    stage = tempfile.mkdtemp(prefix="aukio-test-", dir=ensure_artifacts())
+    try:
+        for program, arguments, expected in UNIT:
+            args = [a.replace("{os}", os_name()) for a in arguments]
+            want = expected_text(expected)
+            check_output(f"{program} (run)", execute([goose, "run", "--debug", program, "--", *args]), want)
+            if NATIVE:
+                binary = os.path.join(stage, program.replace("/", "_") + EXE)
+                built = execute([goose, "build", "--debug", program, "-o", binary])
+                if built.returncode != 0:
+                    raise AssertionError(f"{program} did not build\n{built.stdout}{built.stderr}")
+                check_output(f"{program} (native)", execute([binary, *args]), want)
+            print(f"ok {program}")
+        layout_orders(goose)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def layout_orders(goose):
+    """The three-package program must build with its four imports in any order (layout anchors, draft 2)."""
+    app = ROOT / "tests" / "layout" / "app"
+    source = (app / "main.goose").read_text(encoding="utf-8")
+    body = source.split("fn main()", 1)[1]
+    want = expected_text("layout.out")
+    scratch = app / "order_probe.goose"
+    try:
+        for index, order in enumerate(permutations(LAYOUT_IMPORTS)):
+            scratch.write_text("\n".join(order) + "\nfn main()" + body, encoding="utf-8")
+            check_output(f"layout import order {index}", execute([goose, "run", "--debug", scratch]), want)
+    finally:
+        scratch.unlink(missing_ok=True)
+    print("ok tests/layout/app in all 24 import orders")
+
+
+def aborts():
+    goose = goose_binary()
+    for program, text in ABORTS:
+        done = execute([goose, "run", "--debug", program])
+        if done.returncode == 0 or text not in done.stdout + done.stderr:
+            raise AssertionError(f"{program} should abort with {text!r}\n{done.stdout}{done.stderr}")
+        print(f"ok {program} aborts")
+
+
+def generator():
+    """The generator must refuse anything that is not a known operating system, and must write nothing."""
+    goose = goose_binary()
+    with tempfile.TemporaryDirectory(prefix="aukio-generator-", dir=ensure_artifacts()) as stage:
+        for bad in ("", "bsd", "Linux", "linux;", "linux\nimport evil;", "../linux", "windows.goose", "linux windows"):
+            target = os.path.join(stage, "program")
+            os.makedirs(target, exist_ok=True)
+            done = execute([goose, "run", "tools/gen_platform.goose", "--", target, bad])
+            if done.returncode == 0 or os.path.exists(os.path.join(target, "platform")):
+                raise AssertionError(f"the generator accepted {bad!r}")
+        good = os.path.join(stage, "good")
+        os.makedirs(good)
+        check = execute([goose, "run", "tools/gen_platform.goose", "--", good, "macos"])
+        if check.returncode != 0:
+            raise AssertionError(check.stderr)
+        text = open(os.path.join(good, "platform", "aukio.goose"), encoding="utf-8").read()
+        if "import aukio.sys.macos;" not in text or text.count("import") != 1:
+            raise AssertionError(f"unexpected generated file:\n{text}")
+    print("ok the platform generator rejects unknown operating systems")
+
+
+def stage_package(stage):
+    """Copy what a package consumer receives: everything aukio.build does not exclude."""
+    package = os.path.join(stage, "aukio")
+    os.makedirs(package)
+    for name in ("aukio.goose", "aukio.build"):
+        shutil.copyfile(ROOT / name, os.path.join(package, name))
+    for name in ("src", "sys"):
+        shutil.copytree(ROOT / name, os.path.join(package, name))
+    return package
+
+
+def consume(consumer, import_line, label):
+    """Run examples/hello as a separate package's consumer, with its own generated platform file."""
+    source = (ROOT / "examples" / "hello")
+    for name in ("main.goose", "tasks.goose"):
+        text = (source / name).read_text(encoding="utf-8").replace('import aukio from "../..";', import_line)
+        with open(os.path.join(consumer, name), "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+    generated = execute([goose_binary(), "run", "tools/gen_platform.goose", "--", consumer, os_name()])
+    if generated.returncode != 0:
+        raise AssertionError(generated.stderr)
+    done = subprocess.run([goose_binary(), "run", "--debug", os.path.join(consumer, "main.goose")],
+                          cwd=consumer, env=dict(goose_env(), GOOSE_HOME=os.path.join(os.path.dirname(consumer), "home")),
+                          capture_output=True, text=True, timeout=TIMEOUT)
+    check_output(label, done, expected_text("hello.out"))
+    print(f"ok {label}")
+
+
+def integration():
+    """A program outside the repository imports Aukio as a package and selects the backend with its own platform file."""
+    with tempfile.TemporaryDirectory(prefix="aukio-consumer-", dir=ensure_artifacts()) as stage:
+        stage = os.path.realpath(stage)
+        stage_package(stage)
+        consumer = os.path.join(stage, "staged")
+        os.makedirs(consumer)
+        consume(consumer, 'import aukio from "../aukio";', "staged package consumer")
+        ref = os.environ.get("AUKIO_FETCH_REF")
+        if ref:
+            # The package manager fetches the commit over git, as a real consumer would.
+            fetched = os.path.join(stage, "fetched")
+            os.makedirs(fetched)
+            consume(fetched, f'import aukio from "github.com/nicodes/aukio@{ref}";', f"git consumer at {ref[:8]}")
+
+
+def ensure_artifacts():
+    ARTIFACTS.mkdir(exist_ok=True)
+    return str(ARTIFACTS)
+
+
+def main(argv):
+    groups = {"unit": [unit], "security": [aborts, generator], "integration": [integration]}
+    if len(argv) != 2 or argv[1] not in groups:
+        raise SystemExit(__doc__)
+    for step in groups[argv[1]]:
+        step()
+
+
+if __name__ == "__main__":
+    main(sys.argv)
