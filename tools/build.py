@@ -6,9 +6,10 @@ The platform files must exist (`mise run setup`). Executables land in .artifacts
 import shutil
 import sys
 
+import frames
 from common import ARTIFACTS, EXE, ROOT, goose_binary, run
 
-EXAMPLES = ("hello", "echo", "gameloop", "timeouts", "channels")
+EXAMPLES = ("hello", "echo", "gameloop", "timeouts", "channels", "simulation")
 OUTPUT = ARTIFACTS / "build"
 
 
@@ -24,6 +25,7 @@ def main():
             want = (ROOT / "tests" / "expected" / f"{example}.out").read_text(encoding="utf-8")
             if done.stdout != want:
                 raise SystemExit(f"{mode} {example} printed unexpected output:\n{done.stdout}")
+    frames.report([f"examples/{example}/main.goose" for example in EXAMPLES])
     print(f"Built and verified {len(EXAMPLES)} examples in release and debug in {OUTPUT}")
 
 

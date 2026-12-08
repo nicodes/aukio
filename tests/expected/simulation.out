@@ -1,0 +1,5 @@
+at 0 ms the client read back: round 0, hello
+at 10 ms the client read back: round 1, hello
+at 20 ms the client read back: round 2, hello
+the server echoed 42 bytes, the client read 42
+the runtime holds 0 timers, wait entries and streams

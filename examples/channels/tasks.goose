@@ -2,7 +2,7 @@
 struct Job { id: i64 }
 fn handle(job: Job) { print("job ", job.id); }
 
-var jobs = aukio::Channel<Job> { cap: 64 };         // bounded; capacity fixed at construction
+var jobs = aukio::channel<Job>(64);                  // bounded; capacity fixed at construction
 
 coro fn producer() yield aukio::Waits resume aukio::Event {
     for i in 1000 { aukio_send(jobs, Job { id: i }); }  // waits when full; T inferred from the value

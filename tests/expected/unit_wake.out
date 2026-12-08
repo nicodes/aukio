@@ -1,0 +1,19 @@
+== a second wake in the same turn is dropped
+held while waiting 1
+first wake true, held now 0
+second wake false
+resumed once: true, result Err.Ok, clock 50000000
+== a task woken by the first of two interests leaves nothing behind
+held while selecting 2
+held after the channel won 0
+selector woke: winner 1 at 10
+selector resumed 1 time(s), now 10
+== a wake from inside a resume runs on the next turn
+order awWbasb
+== two tasks that wake each other cannot starve a third
+after one poll_once: pings 80, spinner 128, live 1
+== a task that never waits yields every 128 operations
+drain done true, the spinner ran 4 times while 500 values were received
+== the budget is configurable
+drain done true, the spinner ran 10 times while 100 values were received with a budget of 10
+held 0

@@ -1,0 +1,53 @@
+== spawn, run, take_result
+done before run: false
+worker 2 done at 10
+worker 1 done at 30
+done after run: true true
+results 10 20
+slots in use 0 held 0
+== several joiners, one target
+worker 7 done at 20
+joiner 1 saw Err.Ok at 20
+joiner 2 saw Err.Ok at 20
+joiner 3 saw Err.Ok at 20
+joiner results 123
+target result 70
+== join a finished task and a killed task
+worker 4 done at 5
+joiner 10 saw Err.Ok at 5
+killing the victim at 105, held 2
+held after kill 0
+joiner 11 saw Err.Cancelled at 105
+joiners 10 11
+slots in use 0 held 0
+== a spawned task spawns tasks
+spawner depth result 4
+== cancel with cleanup, and a grace kill
+polite cancelled after 3 rounds, cancel flag true
+polite cleanup sleep gave Err.Ok at 40
+polite result 3 finished at 85
+stubborn was killed after its grace, held 0 slots 0
+== kill from inside a task
+suicide: before
+suicide: still running after kill
+live 0 held 0
+== shutdown
+aukio: 3 live tasks at 1000000 ns
+  polites#0 gen 1 waiting, waits for timer@10000000
+  stubborns#1 gen 1 waiting, waits for timer@1000000000
+  stubborns#2 gen 1 waiting, waits for timer@1000000000
+polite cancelled after 0 rounds, cancel flag true
+polite cleanup sleep gave Err.Ok at 6
+after shutdown live 0 held 0 at 101
+== slots are reused first in, first out
+worker 1 done at 1
+worker 2 done at 1
+worker 3 done at 1
+reused slots 102 cells 3
+worker 4 done at 2
+worker 5 done at 2
+worker 6 done at 2
+== cells and generations
+worker 1 done at 1
+slot reused true generation grew true cells 1
+worker 2 done at 2

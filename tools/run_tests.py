@@ -3,6 +3,8 @@
     python tools/run_tests.py unit          # examples, layout and platform programs
     python tools/run_tests.py security      # aborts and the platform generator's input checks
     python tools/run_tests.py integration   # a consumer package importing Aukio
+    python tools/run_tests.py sim           # the seeded wake-protocol fuzzer
+    python tools/run_tests.py check         # type-check every example and test program
 
 Programs run on both Goose backends: in process (`goose run --debug`, TinyCC) and as native executables
 (`goose build --debug`, the system C compiler). Set AUKIO_NATIVE=0 to skip the native backend on a machine
@@ -29,13 +31,29 @@ UNIT = [
     ("examples/gameloop/main.goose", [], "gameloop.out"),
     ("examples/timeouts/main.goose", [], "timeouts.out"),
     ("examples/channels/main.goose", [], "channels.out"),
+    ("examples/simulation/main.goose", [], "simulation.out"),
     ("tests/layout/app/main.goose", [], "layout.out"),
     ("tests/platform/main.goose", ["{os}"], "platform.out"),
+    ("tests/unit/tasks.goose", [], "unit_tasks.out"),
+    ("tests/unit/time.goose", [], "unit_time.out"),
+    ("tests/unit/comb.goose", [], "unit_comb.out"),
+    ("tests/unit/sync.goose", [], "unit_sync.out"),
+    ("tests/unit/sim.goose", [], "unit_sim.out"),
+    ("tests/unit/wake.goose", [], "unit_wake.out"),
 ]
 # (program, text the abort must print)
+SIM = [
+    ("tests/sim/fuzz.goose", [], "sim_fuzz.out"),
+]
+
 ABORTS = [
     ("tests/security/unknown_kind.goose", "task table has no array"),
     ("tests/security/unfinished_result.goose", "has not finished"),
+    ("tests/security/stale_handle.goose", "a stale task handle was used"),
+    ("tests/security/stale_stream.goose", "a stale stream or source was used"),
+    ("tests/security/deadlock.goose", "deadlock, every task waits for something that cannot happen"),
+    ("tests/security/second_reader.goose", "a second task waits to read the same source"),
+    ("tests/security/select_overflow.goose", "wait on more than 8 interests together"),
 ]
 LAYOUT_IMPORTS = [
     'import aukio from "../../..";',
@@ -63,10 +81,19 @@ def check_output(label, done, want):
 
 
 def unit():
+    run_programs(UNIT, layout=True)
+
+
+def sim():
+    """The seeded wake-protocol fuzzer and the runtime invariants, on both Goose backends."""
+    run_programs(SIM, layout=False)
+
+
+def run_programs(programs_to_run, layout):
     goose = goose_binary()
     stage = tempfile.mkdtemp(prefix="aukio-test-", dir=ensure_artifacts())
     try:
-        for program, arguments, expected in UNIT:
+        for program, arguments, expected in programs_to_run:
             args = [a.replace("{os}", os_name()) for a in arguments]
             want = expected_text(expected)
             check_output(f"{program} (run)", execute([goose, "run", "--debug", program, "--", *args]), want)
@@ -77,7 +104,8 @@ def unit():
                     raise AssertionError(f"{program} did not build\n{built.stdout}{built.stderr}")
                 check_output(f"{program} (native)", execute([binary, *args]), want)
             print(f"ok {program}")
-        layout_orders(goose)
+        if layout:
+            layout_orders(goose)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
 
@@ -96,6 +124,28 @@ def layout_orders(goose):
     finally:
         scratch.unlink(missing_ok=True)
     print("ok tests/layout/app in all 24 import orders")
+
+
+def programs():
+    """Every program in the repository that imports Aukio: the examples and the test programs."""
+    found = sorted(str(path.relative_to(ROOT)).replace(os.sep, "/") for path in (ROOT / "examples").glob("*/main.goose"))
+    for directory in ("tests/unit", "tests/sim", "tests/security"):
+        found += sorted(str(path.relative_to(ROOT)).replace(os.sep, "/") for path in (ROOT / directory).glob("*.goose"))
+    return found + ["tests/platform/main.goose", "tests/layout/app/main.goose"]
+
+
+def check():
+    """`goose check` every program (draft 36: the package entry itself is not checked, the programs that import it are)."""
+    goose = goose_binary()
+    for program in programs():
+        done = execute([goose, "check", program])
+        if done.returncode != 0:
+            raise AssertionError(f"{program} does not type-check\n{done.stdout}{done.stderr}")
+    print(f"ok {len(programs())} programs type-check")
+    sys.path.insert(0, str(ROOT / "tools"))
+    import frames
+    frames.report(programs())
+    print("ok every task frame is within its size budget")
 
 
 def aborts():
@@ -178,7 +228,7 @@ def ensure_artifacts():
 
 
 def main(argv):
-    groups = {"unit": [unit], "security": [aborts, generator], "integration": [integration]}
+    groups = {"unit": [unit], "security": [aborts, generator], "integration": [integration], "check": [check], "sim": [sim]}
     if len(argv) != 2 or argv[1] not in groups:
         raise SystemExit(__doc__)
     for step in groups[argv[1]]:

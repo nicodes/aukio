@@ -66,7 +66,7 @@ def check_tree():
     return problems
 
 
-EXAMPLES = ("hello", "echo", "gameloop", "timeouts", "channels")
+EXAMPLES = ("hello", "echo", "gameloop", "timeouts", "channels", "simulation")
 README_HEADER = re.compile(
     r"\A<!-- Generated from private documentation source\. Do not edit directly\. Source SHA256: ([0-9a-f]{64}) -->\n\n"
 )

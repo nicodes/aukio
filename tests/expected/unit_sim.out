@@ -1,0 +1,34 @@
+== echo through a pipe that holds 8 bytes
+client sent Err.Ok, received 71 bytes
+server stops: Err.Ok n 0
+client after the server closed: n 0 err Err.Ok
+server echoed 71, client got 71, reply is the message: true
+held 0 slots 0
+== the same through a pipe that holds 4096 bytes
+client sent Err.Ok, received 71 bytes
+server stops: Err.Ok n 0
+client after the server closed: n 0 err Err.Ok
+server echoed 71, client got 71, reply is the message: true
+held 0 slots 0
+== faults: short and spurious reads and writes, the same seed twice, then another seed
+client sent Err.Ok, received 71 bytes
+server stops: Err.Ok n 0
+client after the server closed: n 0 err Err.Ok
+server echoed 71, client got 71, reply is the message: true
+held 0 slots 0
+client sent Err.Ok, received 71 bytes
+server stops: Err.Ok n 0
+client after the server closed: n 0 err Err.Ok
+server echoed 71, client got 71, reply is the message: true
+held 0 slots 0
+client sent Err.Ok, received 71 bytes
+server stops: Err.Ok n 0
+client after the server closed: n 0 err Err.Ok
+server echoed 71, client got 71, reply is the message: true
+held 0 slots 0
+same seed same trace: true; different seed different trace: true
+== a reset fails both ends
+writer Err.Reset reader Err.Reset
+== closing wakes the peer
+reader Err.Closed handle after close 0
+held 0

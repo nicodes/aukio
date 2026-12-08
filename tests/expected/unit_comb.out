@@ -1,0 +1,28 @@
+== timeout
+timeout 100 over nap 30: finished true at 30
+  child result 1
+timeout 100 over nap 500: finished false at 100
+held 0 live 0
+== select
+select2 winner 1 at 10 result 2
+select3 winner 1 at 50 result 2
+select2 with an instant child: winner 0 at 50
+select2 with an instant second child: winner 1 at 50
+held while select is running 0
+held 0 live 0
+== join
+join2 at 35 results 1 2
+join3 at 50 results 1 2 3
+held 0 live 0
+== nested
+timeout over select2: finished false at 50
+timeout over select2: finished true winner 1 at 80
+timeout over timeout: finished false at 120
+join2 of combinators at 135 select 0 timeout finished false
+held 0 live 0
+== cancel inside combinators
+cancelled select2: winner 0 result -1 at 100
+later timeout finished true result 3 at 4100
+result 1 held 0
+== one more select
+small select ok, winner 0

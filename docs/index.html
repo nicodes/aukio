@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="An async runtime for Goose: coroutine tasks in a typed task table, sleeps, timeouts, select and channels.">
+  <meta name="description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, and a deterministic simulation backend.">
   <meta name="theme-color" content="#101419">
   <meta property="og:title" content="Aukio">
-  <meta property="og:description" content="An async runtime for Goose: coroutine tasks in a typed task table, sleeps, timeouts, select and channels.">
+  <meta property="og:description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, and a deterministic simulation backend.">
 
   <title>Aukio</title>
   <link rel="canonical" href="https://nicodes.github.io/aukio/">
@@ -85,11 +85,12 @@ results 3 2</pre></figure>
 <div class="wrap home-body">
   <section>
     <h2 id="today">What it does today</h2>
-    <p>Aukio is an early skeleton. It runs coroutine tasks on a simulated clock that jumps to the next deadline, so a program finishes instantly and prints the same thing every time. The API will change.</p>
+    <p>Aukio is early. The core runs on a simulated operating system: a scheduler and task table, cancellation with a grace period, a hierarchical timer wheel, channels and sync primitives, and a deterministic backend with in-memory streams and fault injection. Real sockets and operating-system waiting are not there yet, and the API will change.</p>
     <dl>
-      <dt>Tasks</dt><dd><code>aukio::spawn</code> and <code>aukio::spawn_detached</code> start a coroutine in your task table, <code>aukio::run</code> drives them to the end, <code>aukio::poll_once</code> gives a game or UI loop a slice of a frame, and <code>aukio::take_result</code> reads a result.</dd>
-      <dt>Waiting</dt><dd><code>aukio_sleep</code>, <code>aukio_yield_now</code>, <code>aukio_timeout</code> and <code>aukio_select2</code> wait, cap a wait and pick the first of two.</dd>
-      <dt>Channels</dt><dd>A bounded <code>aukio::Channel</code> between tasks, with <code>aukio_send</code> and <code>aukio_recv</code>.</dd>
+      <dt>Tasks</dt><dd><code>aukio::spawn</code> starts a coroutine in your task table, <code>aukio::run</code> drives them to the end, <code>aukio::poll_once</code> gives a game or UI loop a slice of a frame, <code>aukio::cancel</code> stops one with a grace period, and <code>aukio::take_result</code> reads a result.</dd>
+      <dt>Waiting</dt><dd><code>aukio_sleep</code>, <code>aukio_tick</code>, <code>aukio_timeout</code>, <code>aukio_select2</code> and <code>aukio_join2</code> wait, cap a wait, pick the first or wait for all.</dd>
+      <dt>Channels</dt><dd>Bounded <code>aukio::Channel</code>, <code>aukio::Oneshot</code> and <code>aukio::Notify</code> between tasks.</dd>
+      <dt>Deterministic tests</dt><dd><code>aukio_testing::use_sim</code> picks a seeded backend with a virtual clock and fault injection, so the same seed repeats a run exactly.</dd>
       <dt>One program on every system</dt><dd>A generated <code>platform/aukio.goose</code> picks the Linux, macOS or Windows backend, so your code has no operating-system branches.</dd>
     </dl>
   </section>

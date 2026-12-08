@@ -1,8 +1,3 @@
-// Spawns a handler frame into its cell array.
-fn lib_spawn<H>(cells: aukio::Cell<H>[>..]&, ms: i64) {
-    cells.push(aukio::Cell<H> { frame: H { ms }, state: 0, deadline: aukio::NO_DEADLINE, detached: false });
-}
-
 // A connection handler kind: generic over the application's task table, which it routes new work into.
 coro fn lib_conn<TT>(tasks: TT&, ms: i64) -> i64 yield aukio::Waits resume aukio::Event {
     aukio_sleep(ms);
