@@ -11,7 +11,7 @@ selector resumed 1 time(s), now 10
 == a wake from inside a resume runs on the next turn
 order awWbasb
 == two tasks that wake each other cannot starve a third
-after one poll_once: pings 80, spinner 128, live 1
+after one poll: pings 80, spinner 128, live 1
 == a task that never waits yields every 128 operations
 drain done true, the spinner ran 4 times while 500 values were received
 == the budget is configurable

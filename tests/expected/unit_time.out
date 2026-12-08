@@ -50,8 +50,15 @@ tick 1 at 255 ms, next 260
 tick 2 at 280 ms, next 290
 tick 3 at 305 ms, next 310
 next_tick 110 145 140 110
-== poll_once spends its budget on the virtual clock
+== wait_until spends the time to its deadline on the virtual clock
 after 0.5 ms: live 1 now 500000
 marker 1
 after 1.1 ms: live 0 now 1100000
-negative budget 0 now 1100000
+past deadline 0 now 1100000
+== wait_until: an absolute deadline, an early wake_host, and poll that never waits
+deadline 2 ms: now 2000000 deadline true host false live 1
+hearer woke the host at 3000000
+early wake: now 3000000 deadline false host true live 1
+then the deadline: now 4500000 deadline true host false
+poll does not wait: moved 0 live 1
+sleeper 9 woke at 5000000 wanted 5000000

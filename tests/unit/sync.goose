@@ -80,10 +80,10 @@ fn main() {
     let c1 = aukio::spawn(tasks, consumer { 1, 1 });
     let c2 = aukio::spawn(tasks, consumer { 2, 1 });
     let c3 = aukio::spawn(tasks, consumer { 3, 1 });
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     for i in 5 { aukio::try_send(chan, Item { i, 0 }); }
     print("len ", aukio::len(chan));
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     aukio::close_channel(chan);
     aukio::run(tasks);
     print("totals ", aukio::take_result(tasks.consumers, c1), aukio::take_result(tasks.consumers, c2), aukio::take_result(tasks.consumers, c3));
@@ -92,7 +92,7 @@ fn main() {
     for i in 3 { aukio::try_send(chan, Item { i, 0 }); }
     print("full: try_send ", aukio::try_send(chan, Item { 9, 0 }));
     aukio::spawn_detached(tasks, producer { 2, 5 });
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     aukio::close_channel(chan);
     var v = Item { 0, 0 };
     print("try_recv after close ", aukio::try_recv(chan, v), " ", v.id, " try_send ", aukio::try_send(chan, Item { 8, 0 }));
@@ -101,14 +101,14 @@ fn main() {
     section("oneshot");
     aukio::spawn_detached(tasks, one_recv { 1 });
     aukio::spawn_detached(tasks, one_recv { 2 });
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     print("send ", aukio::send_once(once, 42), " again ", aukio::send_once(once, 43));
     aukio::run(tasks);
     aukio::spawn_detached(tasks, one_recv { 3 });
     aukio::run(tasks);
     once = aukio::Oneshot<i64> { .. };
     aukio::spawn_detached(tasks, one_recv { 4 });
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     aukio::close_once(once);
     aukio::run(tasks);
 
@@ -117,17 +117,17 @@ fn main() {
     aukio::notify_one(note);
     aukio::spawn_detached(tasks, notified { 1 });
     aukio::spawn_detached(tasks, notified { 2 });
-    aukio::poll_once(tasks, 10000000);
+    aukio::wait_until(tasks, aukio::now() + 10000000);
     aukio::notify_all(note);
     aukio::run(tasks);
 
     section("notify_all wakes everyone and stores nothing");
     for i in 3 { aukio::spawn_detached(tasks, notified { i }); }
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     aukio::notify_all(note);
     aukio::run(tasks);
     aukio::spawn_detached(tasks, notified { 9 });
-    aukio::poll_once(tasks, 5000000);
+    aukio::wait_until(tasks, aukio::now() + 5000000);
     print("a late waiter still waits: live ", aukio_testing::live());
     aukio::notify_one(note);
     aukio::run(tasks);
@@ -135,10 +135,10 @@ fn main() {
     section("a woken receiver that is killed passes the item on");
     let ka = aukio::spawn(tasks, consumer { 1, 0 });
     let kb = aukio::spawn(tasks, consumer { 2, 0 });
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     aukio::try_send(chan, Item { 7, 0 });
     aukio::kill(tasks, ka);
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     aukio::close_channel(chan);
     aukio::run(tasks);
     print("receiver 2 total ", aukio::take_result(tasks.consumers, kb));
@@ -146,20 +146,20 @@ fn main() {
     section("a woken receiver that is cancelled passes the item on");
     let ca = aukio::spawn(tasks, consumer { 1, 0 });
     let cb = aukio::spawn(tasks, consumer { 2, 0 });
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     aukio::try_send(chan, Item { 7, 0 });
     aukio::cancel(tasks, ca, 0);
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     aukio::close_channel(chan);
     aukio::run(tasks);
     print("totals ", aukio::take_result(tasks.consumers, ca), aukio::take_result(tasks.consumers, cb));
 
     section("a woken notify waiter that is killed passes the permit on");
     let na = aukio::spawn(tasks, notified { 1 });
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     aukio::notify_one(note);
     aukio::kill(tasks, na);
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     aukio::spawn_detached(tasks, notified { 2 });
     aukio::run(tasks);
     print("held ", aukio_testing::held());

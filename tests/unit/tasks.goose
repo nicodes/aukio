@@ -93,7 +93,7 @@ fn main() {
     let jf = aukio::spawn(tasks, joiner { 10, aukio::token_of(f) });
     let victim = aukio::spawn(tasks, worker { 5, 500 });
     let jk = aukio::spawn(tasks, joiner { 11, aukio::token_of(victim) });
-    aukio::poll_once(tasks, 100000000);
+    aukio::wait_until(tasks, aukio::now() + 100000000);
     print("killing the victim at ", aukio::now() / 1000000, ", held ", aukio_testing::held());
     aukio::kill(tasks, victim);
     print("held after kill ", aukio_testing::held());
@@ -110,7 +110,7 @@ fn main() {
     section("cancel with cleanup, and a grace kill");
     let p = aukio::spawn(tasks, polite {});
     let st = aukio::spawn(tasks, stubborn {});
-    aukio::poll_once(tasks, 35000000);
+    aukio::wait_until(tasks, aukio::now() + 35000000);
     aukio::cancel(tasks, p, 0);
     aukio::cancel(tasks, st, 50);
     aukio::run(tasks);
@@ -127,7 +127,7 @@ fn main() {
     aukio::spawn_detached(tasks, polite {});
     aukio::spawn_detached(tasks, stubborn {});
     aukio::spawn_detached(tasks, stubborn {});
-    aukio::poll_once(tasks, 1000000);
+    aukio::wait_until(tasks, aukio::now() + 1000000);
     aukio::dump(tasks);
     aukio::shutdown(tasks, 100);
     print("after shutdown live ", aukio_testing::live(), " held ", aukio_testing::held(), " at ", aukio::now() / 1000000);

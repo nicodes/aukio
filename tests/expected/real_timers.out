@@ -7,6 +7,8 @@ ok four ticks of 20 ms
 ok a timeout stops its child at the deadline
 ok a cancel wakes a sleeper at once
 woke 9
-ok poll_once spends its budget
-ok poll_once ran the due timer, 0 tasks left
-ok a zero budget does not wait
+ok wait_until spends the time to its deadline
+ok wait_until ran the due timer, 0 tasks left
+ok wait_until wakes early for wake_host
+ok wait_until honours an absolute deadline
+ok poll does not wait

@@ -16,9 +16,11 @@ import src.io.source;
 struct SignalMask { bytes: u8[128] = [0; 128] }
 
 // Tasks waiting on operating-system sources, readers of the console and readers of the resize event.
-var detail_os_waiting:      i64 = 0;
-var detail_waiting_console: i64 = 0;
-var detail_waiting_resize:  i64 = 0;
+var detail_os_waiting: i64 = 0;
+// Set when a source, signal, resize or console reported something, or a task called `wake_host`; `wait_until` returns early.
+var detail_host_woke:       bool = false;
+var detail_waiting_console: i64  = 0;
+var detail_waiting_resize:  i64  = 0;
 // The singleton source of each signal number (0 until first used), and the Windows resize source.
 var detail_signal_handles: u64[65] = [0; 65];
 var detail_resize_handle:  u64     = 0;
@@ -41,6 +43,7 @@ fn detail_os_ensure() {
 // Forgets the operating-system sources and selects the backend again; the clock restarts at 0.
 fn detail_os_reset() {
     detail_os_waiting = 0;
+    detail_host_woke = false;
     detail_waiting_console = 0;
     detail_waiting_resize = 0;
     for i in 65 { detail_signal_handles[i] = 0; }
@@ -164,6 +167,7 @@ fn detail_os_disarm(si: i64, reader: bool) {
 // Wakes the reader and the writer of source `i` that `bits` satisfy, then arms a watched descriptor again for the
 // direction that still waits (a report disarms the whole one-shot registration).
 fn detail_os_deliver(i: i64, bits: u8) {
+    detail_host_woke = true;
     let s .= detail_sources[i];
     if s.has_reader && bits & (detail_READABLE | detail_READ_CLOSED | detail_FAILED) != 0 {
         let t = s.reader;

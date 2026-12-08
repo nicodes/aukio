@@ -104,7 +104,7 @@ fn main() {
 
     section("cancel inside combinators");
     let c = aukio::spawn(tasks, cancelled_select {});
-    aukio::poll_once(tasks, 100000000);
+    aukio::wait_until(tasks, aukio::now() + 100000000);
     aukio::cancel(tasks, c, 0);
     aukio::run(tasks);
     print("result ", aukio::take_result(tasks.cancels, c), " held ", aukio_testing::held());

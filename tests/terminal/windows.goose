@@ -86,11 +86,11 @@ fn main() {
     let r = aukio::spawn(tasks, resizes {});
     aukio::spawn_detached(tasks, beat { 300 });
     print("ready");
-    // A game-loop shaped driver: poll_once in slices until the keys task has seen `q`.
-    while !aukio::is_done(k) { aukio::poll_once(tasks, 20000000); }
+    // A host-driven loop: wait_until in slices until the keys task has seen `q`.
+    while !aukio::is_done(k) { aukio::wait_until(tasks, aukio::now() + 20000000); }
     print("keys done ", aukio::take_result(tasks.keys, k));
     aukio::cancel(tasks, r, 0);
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     print("resizes ", aukio::take_result(tasks.resizes, r));
     aukio::unwatch(src);
     print("bye");

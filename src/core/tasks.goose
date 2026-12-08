@@ -313,76 +313,103 @@ fn run<TT>(tasks: TT&) {
     }
 }
 
-// Runs what is ready and fires what is due for at most `budget_ns` of runtime clock, then returns the number of
-// tasks still alive. A negative budget counts as zero. On the virtual clock an idle poll spends the rest of the
-// budget by advancing the clock, as a real wait would. At most 128 turns run per call, so a loop of tasks that wake
-// each other cannot keep the caller from drawing its frame. This is the call a game or UI loop makes once per frame.
-fn poll_once<TT>(tasks: TT&, budget_ns: i64) -> i64 {
-    return detail_poll(tasks, budget_ns, true);
+// What `wait_until` found when it returned: how many tasks are alive, and why it returned. `host` is true when input
+// arrived (a watched descriptor, the console, a resize or a signal reported something) or a task called `wake_host`;
+// `deadline` is true when the deadline passed.
+struct Woke { live: i64, host: bool, deadline: bool }
+
+// Makes the `wait_until` in progress, or the next one, return after the turn in which this is called. A task that read
+// input for the application's own loop calls it, so the loop can handle the input without waiting for its deadline.
+fn wake_host() {
+    detail_host_woke = true;
 }
 
-// `poll_once` on the operating system: polls it, runs what is ready, and waits for the next timer or report until
-// the budget is spent. `pace` false returns at once when no task is left instead of waiting out the budget.
-fn detail_poll_real<TT>(tasks: TT&, budget_ns: i64, pace: bool) -> i64 {
-    var allowed = budget_ns;
-    if allowed < 0 { allowed = 0; }
-    detail_clock_refresh();
-    let limit = detail_now_ns + allowed;
-    detail_os_poll_now();
-    var turns = 0;
-    loop {
-        if detail_live == 0 {
-            if pace && detail_now_ns < limit { detail_step_wait(limit); }
-            return 0;
-        }
-        if detail_has_ready() {
-            detail_turn(tasks);
-            detail_step_timers();
-            turns += 1;
-            if turns >= 128 || detail_now_ns >= limit { return detail_live; }
-            if turns % 61 == 0 { detail_os_poll_now(); }
-            continue;
-        }
-        detail_step_timers();
-        if detail_has_ready() { continue; }
-        if detail_now_ns >= limit { return detail_live; }
-        var target = detail_wheel_next_deadline();
-        if target > limit { target = limit; }
-        detail_step_wait(target);
-    }
-}
-
-fn detail_poll<TT>(tasks: TT&, budget_ns: i64, pace: bool) -> i64 {
+// Runs the tasks that are ready, fires due timers and polls the operating system, but never blocks: for a host that
+// owns the loop and the wait, such as a game engine's per-frame callback. At most `max_turns` turns run per call, so a
+// loop of tasks that wake each other cannot keep the host from its frame. Returns the number of tasks alive.
+fn poll<TT>(tasks: TT&, max_turns: i64 = 128) -> i64 {
     check(tasks);
-    if detail_real { return detail_poll_real(tasks, budget_ns, pace); }
-    var allowed = budget_ns;
-    if allowed < 0 { allowed = 0; }
-    let limit = detail_now_ns + allowed;
     var turns = 0;
+    if detail_real {
+        detail_clock_refresh();
+        detail_os_poll_now();
+    }
     loop {
-        if detail_live == 0 {
-            if detail_now_ns < limit { detail_now_ns = limit; detail_wheel_advance(detail_now_ns); }
-            return 0;
-        }
+        if detail_live == 0 { return 0; }
         if detail_has_ready() {
+            if turns >= max_turns { return detail_live; }
             detail_turn(tasks);
-            detail_wheel_advance(detail_now_ns);
+            if detail_real { detail_step_timers(); } else { detail_wheel_advance(detail_now_ns); }
             turns += 1;
-            if turns >= 128 { return detail_live; }
+            if detail_real && turns % 61 == 0 { detail_os_poll_now(); }
             continue;
         }
-        detail_wheel_advance(detail_now_ns);
+        if detail_real { detail_step_timers(); } else { detail_wheel_advance(detail_now_ns); }
+        if !detail_has_ready() { return detail_live; }
+    }
+}
+
+// Services tasks, timers and the operating system until the absolute `deadline_ns` (a reading of `aukio::now()`), and
+// returns early when input arrives or a task calls `wake_host`. Ready tasks run first, so an input task has run, and
+// may have called `wake_host`, before this returns. For an application that owns its loop: pace it with absolute
+// deadlines, `next += period`, so lateness does not accumulate. A deadline in the past still runs what is ready.
+// Nothing in Goose can preempt a task, so this returns no later than the deadline plus the longest single resume. On
+// the virtual clock an idle wait advances the clock to the deadline, as a real one would pass the time.
+fn wait_until<TT>(tasks: TT&, deadline_ns: i64) -> Woke {
+    check(tasks);
+    if detail_real {
+        detail_clock_refresh();
+        detail_os_poll_now();
+    }
+    var turns = 0;
+    loop {
+        if detail_has_ready() {
+            let before = detail_now_ns;
+            detail_turn(tasks);
+            if detail_real { detail_step_timers(); } else { detail_wheel_advance(detail_now_ns); }
+            turns += 1;
+            if detail_host_woke { break; }
+            if detail_real {
+                if detail_now_ns >= deadline_ns { break; }
+                if turns % 61 == 0 { detail_os_poll_now(); }
+            } else if turns % 128 == 0 {
+                // Work that never waits takes no virtual time: a busy loop costs 100 microseconds per 128 turns, so
+                // the deadline is reached.
+                detail_now_ns += 100000;
+                detail_wheel_advance(detail_now_ns);
+                if detail_now_ns >= deadline_ns { break; }
+            }
+            continue;
+        }
+        if detail_real { detail_step_timers(); } else { detail_wheel_advance(detail_now_ns); }
         if detail_has_ready() { continue; }
-        let next = detail_wheel_next_deadline();
-        if next <= limit {
-            if next > detail_now_ns { detail_now_ns = next; }
-            detail_wheel_advance(detail_now_ns);
+        if detail_host_woke { break; }
+        if detail_now_ns >= deadline_ns { break; }
+        var target = detail_wheel_next_deadline();
+        if target > deadline_ns { target = deadline_ns; }
+        if detail_real {
+            detail_step_wait(target);
         } else {
-            detail_now_ns = limit;
+            if target > detail_now_ns { detail_now_ns = target; }
             detail_wheel_advance(detail_now_ns);
-            if !detail_has_ready() { return detail_live; }
         }
     }
+    let host = detail_host_woke;
+    detail_host_woke = false;
+    return Woke { detail_live, host, !host && detail_now_ns >= deadline_ns };
+}
+
+// `shutdown`'s poll: runs what is ready and fires what is due until `budget_ns` of runtime clock have passed (or the
+// tasks are gone), without waiting out the budget when no task is left.
+fn detail_poll_budget<TT>(tasks: TT&, budget_ns: i64) -> i64 {
+    var allowed = budget_ns;
+    if allowed < 0 { allowed = 0; }
+    if detail_real { detail_clock_refresh(); }
+    let limit = detail_now_ns + allowed;
+    if detail_live == 0 { return 0; }
+    wait_until(tasks, limit);
+    detail_host_woke = false;
+    return detail_live;
 }
 
 // Asks every task to stop, lets them clean up for `deadline_ms` milliseconds of runtime clock, then kills the rest.
@@ -401,7 +428,7 @@ fn shutdown<TT>(tasks: TT&, deadline_ms: i64) {
     let limit = detail_now_ns + deadline_ms * 1000000;
     while detail_live > 0 && detail_now_ns < limit {
         let before = detail_now_ns;
-        detail_poll(tasks, limit - detail_now_ns, false);
+        detail_poll_budget(tasks, limit - detail_now_ns);
         // On the virtual clock, work that never waits takes no time, so a task that ignores the cancel and never
         // waits would never reach the deadline: each busy poll (up to 128 turns) costs 100 microseconds.
         if !detail_real && detail_now_ns == before && detail_has_ready() {
@@ -420,7 +447,7 @@ fn shutdown<TT>(tasks: TT&, deadline_ms: i64) {
 }
 
 // The runtime clock reading at which the next timer is due, or `NO_DEADLINE`; the current time when a task is ready.
-// An application loop can sleep exactly this long before calling `poll_once` again.
+// An application loop can pass this to `wait_until` as its deadline.
 fn next_deadline() -> i64 {
     if detail_has_ready() { return detail_now_ns; }
     return detail_wheel_next_deadline();

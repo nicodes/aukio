@@ -1,4 +1,4 @@
-// The operating-system backend's clock and timers: sleeps, timeouts, ticks, cancels and `poll_once` take real time,
+// The operating-system backend's clock and timers: sleeps, timeouts, ticks, cancels and `wait_until` take real time,
 // never fire early, and wake in deadline order. The bounds are loose on the late side (a loaded runner may be slow)
 // and strict on the early side (a timer must never fire before its deadline).
 import aukio from "../..";
@@ -17,6 +17,12 @@ coro fn sleeper(ms: i64) -> i64 yield aukio::Waits resume aukio::Event {
 coro fn ordered(label: i64, ms: i64) yield aukio::Waits resume aukio::Event {
     aukio_sleep(ms);
     print("woke ", label);
+}
+
+// Stands in for an input task: it hears something after `ms` and tells the host loop.
+coro fn hears(ms: i64) yield aukio::Waits resume aukio::Event {
+    aukio_sleep(ms);
+    aukio::wake_host();
 }
 
 coro fn ticker(count: i64) -> i64 yield aukio::Waits resume aukio::Event {
@@ -38,6 +44,7 @@ root struct Tasks {
     ordered:  aukio::Cell<ordered>[>..]   = [],
     tickers:  aukio::Cell<ticker>[>..]    = [],
     timeouts: aukio::Cell<timed_out>[>..] = [],
+    hears:    aukio::Cell<hears>[>..]     = [],
 }
 var tasks: Tasks = Tasks { .. };
 
@@ -70,23 +77,37 @@ fn main() {
 
     // A cancelled sleeper wakes at once, not at its deadline.
     let s = aukio::spawn(tasks, sleeper { 5000 });
-    aukio::poll_once(tasks, 5 * MS);
+    aukio::wait_until(tasks, aukio::now() + 5 * MS);
     let t0 = aukio::now();
     aukio::cancel(tasks, s, 0);
     aukio::run(tasks);
     within("a cancel wakes a sleeper at once", aukio::now() - t0, 0);
     aukio::take_result(tasks.sleepers, s);
 
-    // poll_once spends its budget when nothing else happens, and runs due timers inside it.
+    // wait_until spends the time to its deadline when nothing else happens, and runs due timers inside it.
     aukio::spawn_detached(tasks, ordered { 9, 10 });
     let p0 = aukio::now();
-    let alive = aukio::poll_once(tasks, 40 * MS);
-    within("poll_once spends its budget", aukio::now() - p0, 40 * MS);
-    print("ok poll_once ran the due timer, ", alive, " tasks left");
+    let alive = aukio::wait_until(tasks, aukio::now() + 40 * MS).live;
+    within("wait_until spends the time to its deadline", aukio::now() - p0, 40 * MS);
+    print("ok wait_until ran the due timer, ", alive, " tasks left");
 
-    // A zero budget polls without waiting.
+    // wait_until returns early when a task calls wake_host, long before its deadline.
+    let idle = aukio::spawn(tasks, sleeper { 5000 });
+    aukio::spawn_detached(tasks, hears { 10 });
+    let h0 = aukio::now();
+    let woke = aukio::wait_until(tasks, h0 + 2000 * MS);
+    within("wait_until wakes early for wake_host", aukio::now() - h0, 10 * MS);
+    assert(woke.host && !woke.deadline && woke.live == 1);
+    // And it honours the deadline when nothing wakes it: the deadline is absolute.
+    let d0 = aukio::now();
+    let held = aukio::wait_until(tasks, d0 + 25 * MS);
+    within("wait_until honours an absolute deadline", aukio::now() - d0, 25 * MS);
+    assert(held.deadline && !held.host);
+    aukio::kill(tasks, idle);
+
+    // poll never waits.
     aukio::spawn_detached(tasks, ordered { 10, 1000 });
     let z0 = aukio::now();
-    aukio::poll_once(tasks, 0);
-    within("a zero budget does not wait", aukio::now() - z0, 0);
+    aukio::poll(tasks);
+    within("poll does not wait", aukio::now() - z0, 0);
 }

@@ -22,7 +22,15 @@ coro fn marker(label: i64) yield aukio::Waits resume aukio::Event {
     print("marker ", label);
 }
 
+// Stands in for an input task: after `ns` it tells the host loop.
+coro fn hearer(ns: i64) yield aukio::Waits resume aukio::Event {
+    aukio_sleep_ns(ns);
+    aukio::wake_host();
+    print("hearer woke the host at ", aukio::now());
+}
+
 root struct Tasks {
+    hearers:  aukio::Cell<hearer>[>..]  = [],
     sleepers: aukio::Cell<sleeper>[>..] = [],
     tickers:  aukio::Cell<ticker>[>..]  = [],
     markers:  aukio::Cell<marker>[>..]  = [],
@@ -55,7 +63,7 @@ fn main() {
     let h1 = aukio::spawn(tasks, sleeper { 1, 3000000000 });
     let h2 = aukio::spawn(tasks, sleeper { 2, 7777777 });
     let h3 = aukio::spawn(tasks, sleeper { 3, 70000000000 });
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     print("next deadline ", aukio::next_deadline());
     aukio::kill(tasks, h2);
     print("after killing the earliest ", aukio::next_deadline());
@@ -71,12 +79,12 @@ fn main() {
     section("cascading while the clock is advanced by hand");
     aukio::spawn_detached(tasks, sleeper { 1, 100000000 });
     aukio::spawn_detached(tasks, sleeper { 2, 5000000000 });
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     aukio_testing::advance(99999999);
     print("after 99.999999 ms: live ", aukio_testing::live(), " held ", aukio_testing::held());
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     aukio_testing::advance(1);
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     aukio_testing::advance(4900000000);
     aukio::run(tasks);
 
@@ -90,11 +98,25 @@ fn main() {
     aukio::run(tasks);
     print("next_tick ", aukio::next_tick(100, 10, 135, aukio::Missed.Burst), " ", aukio::next_tick(100, 10, 135, aukio::Missed.Delay), " ", aukio::next_tick(100, 10, 135, aukio::Missed.Skip), " ", aukio::next_tick(100, 10, 105, aukio::Missed.Skip));
 
-    section("poll_once spends its budget on the virtual clock");
+    section("wait_until spends the time to its deadline on the virtual clock");
     aukio::spawn_detached(tasks, marker { 1 });
-    let live = aukio::poll_once(tasks, 500000);
+    let live = aukio::wait_until(tasks, aukio::now() + 500000).live;
     print("after 0.5 ms: live ", live, " now ", aukio::now());
-    let live2 = aukio::poll_once(tasks, 600000);
+    let live2 = aukio::wait_until(tasks, aukio::now() + 600000).live;
     print("after 1.1 ms: live ", live2, " now ", aukio::now());
-    print("negative budget ", aukio::poll_once(tasks, -5), " now ", aukio::now());
+    print("past deadline ", aukio::wait_until(tasks, aukio::now() - 5).live, " now ", aukio::now());
+
+    section("wait_until: an absolute deadline, an early wake_host, and poll that never waits");
+    aukio::spawn_detached(tasks, sleeper { 9, 5000000 });
+    let first = aukio::wait_until(tasks, 2000000);
+    print("deadline 2 ms: now ", aukio::now(), " deadline ", first.deadline, " host ", first.host, " live ", first.live);
+    aukio::spawn_detached(tasks, hearer { 1000000 });
+    let early = aukio::wait_until(tasks, 4000000);
+    print("early wake: now ", aukio::now(), " deadline ", early.deadline, " host ", early.host, " live ", early.live);
+    let again = aukio::wait_until(tasks, 4500000);
+    print("then the deadline: now ", aukio::now(), " deadline ", again.deadline, " host ", again.host);
+    let before = aukio::now();
+    let live3 = aukio::poll(tasks);
+    print("poll does not wait: moved ", aukio::now() - before, " live ", live3);
+    aukio::run(tasks);
 }

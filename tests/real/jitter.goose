@@ -1,5 +1,5 @@
-// The 60 Hz pacing test: a task ticking every 16.667 ms, and a game loop that gives `poll_once` the rest of each
-// frame, must keep their frame intervals within 1 ms of the period at the 99th percentile on an idle machine. The
+// The 60 Hz pacing test: a task ticking every 16.667 ms, and a game loop paced by `wait_until` to absolute deadlines,
+// must keep their frame intervals within 1 ms of the period at the 99th percentile on an idle machine. The
 // first argument `gate` fails the program when the target is missed; `report` only prints the numbers (macOS
 // virtual machines are too noisy to judge). A noisy neighbour can spoil one run, so each measurement is tried up to
 // three times and passes when any attempt meets the target; every attempt is printed.
@@ -64,24 +64,24 @@ fn with_run() -> i64 {
     return analyse("a ticking task under run");
 }
 
-// A game loop: its own fixed step, then the rest of the frame to aukio. The frame starts are what a player sees.
-fn with_poll_once() -> i64 {
+// A game loop: its own fixed step, then `wait_until` the next absolute deadline (`next += PERIOD`). The frame starts are
+// what a player sees.
+fn with_wait_until() -> i64 {
     stamps.clear();
-    var frame = aukio::now();
-    stamps.push(frame);
+    var next = aukio::now();
+    stamps.push(next);
     for i in FRAMES {
-        // The game's own work for the frame would go here.
-        let target = frame + PERIOD;
-        aukio::poll_once(tasks, target - aukio::now());
-        frame = target;
+        // The game's own work for the tick would go here.
+        next += PERIOD;
+        aukio::wait_until(tasks, next);
         stamps.push(aukio::now());
     }
-    return analyse("a game loop under poll_once");
+    return analyse("a game loop under wait_until");
 }
 
 fn attempts(name: const u8[:], gate: bool, which: i64) -> bool {
     for k in 3 {
-        let p99 = if which == 0 { with_run() } else { with_poll_once() };
+        let p99 = if which == 0 { with_run() } else { with_wait_until() };
         if p99 <= TOLERANCE {
             print("PASS ", name, " attempt ", k + 1, ": p99 deviation ", p99 / 1000, " us within ", TOLERANCE / 1000, " us");
             return true;
@@ -97,7 +97,7 @@ fn main() {
     let gate = values[1] == "gate";
     assert(gate || values[1] == "report");
     let a = attempts("run", gate, 0);
-    let b = attempts("poll_once", gate, 1);
+    let b = attempts("wait_until", gate, 1);
     if !a || !b {
         print("FAIL: the 60 Hz target was missed");
         assert(false);
