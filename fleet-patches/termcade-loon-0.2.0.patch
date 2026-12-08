@@ -245,18 +245,33 @@ index 084342c..2035694 100644
  import std;
  
 diff --git a/src/developer.goose b/src/developer.goose
-index 333f2ef..62ff45a 100644
+index 333f2ef..9fae031 100644
 --- a/src/developer.goose
 +++ b/src/developer.goose
-@@ -85,7 +85,7 @@ fn scaffold(requested: const u8[:]) -> i32 {
+@@ -84,8 +84,9 @@ fn scaffold(requested: const u8[:]) -> i32 {
+         return 1;
      }
      if !(!is_dir(slug) && make_dir(slug)) { write_stderr(str("Could not create new project directory: ", slug, "\n")); return 1; }
-     let source = str("import termcade from \"./.termcade-sdk\";\n",
+-    let source = str("import termcade from \"./.termcade-sdk\";\n",
 -        "import loon from \"nicodes/loon@v0.1.0\";\n",
++    let source = str("import platform.loon;\n",
++        "import termcade from \"./.termcade-sdk\";\n",
 +        "import loon from \"nicodes/loon@v0.2.0\";\n",
          "import emden from \"nicodes/emden@v0.1.0\";\n",
          "import .game;\nimport os;\n\n",
          "fn main() {\n",
+@@ -96,7 +97,10 @@ fn scaffold(requested: const u8[:]) -> i32 {
+         "    if status != 0 { exit(status); }\n",
+         "}\n");
+     let entry = str(slug, "/main.goose");
+-    if !write_toolkit(slug, packed) || !write_file_atomic(entry, source) || !write_file_atomic(str(slug, "/.gitignore"), "dist/\n") {
++    var family: u8[>..] = [];
++    let backend = if env("OS", family) && family[..] == "Windows_NT" { "windows" } else { "posix" };
++    if !write_toolkit(slug, packed) || !make_dir(str(slug, "/platform"))
++        || !write_file_atomic(str(slug, "/platform/loon.goose"), str("import loon.terminal.", backend, ";\n")) || !write_file_atomic(entry, source) || !write_file_atomic(str(slug, "/.gitignore"), "dist/\nplatform/\n") {
+         // The folder was created here a moment ago and holds only what was written, so it can all go.
+         termcade_pack::remove_tree(slug);
+         write_stderr(str("Could not write starter files in ", slug, "\n"));
 diff --git a/src/game.goose b/src/game.goose
 index 9306eaa..daeee91 100644
 --- a/src/game.goose

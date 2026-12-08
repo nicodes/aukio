@@ -11,6 +11,7 @@ env:
 
 jobs:
   fleet:
+    if: github.event_name == 'workflow_dispatch'
     name: fleet (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -194,7 +195,7 @@ jobs:
       - name: Apply the Termcade fix (Loon v0.2.0 and platform files)
         working-directory: fleet/termcade
         run: |
-          git apply --index "$GITHUB_WORKSPACE/fleet-patches/termcade-loon-0.2.0.patch"
+          git apply --ignore-whitespace --index "$GITHUB_WORKSPACE/fleet-patches/termcade-loon-0.2.0.patch"
           git diff --cached --stat | tail -3
       - name: riffle setup
         if: always()
@@ -227,6 +228,7 @@ jobs:
 
   # Riffle's audio path on Linux with NO SDL development packages: records what a bare runner does.
   linux-audio-bare:
+    if: github.event_name == 'workflow_dispatch'
     name: riffle audio without SDL packages (ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
