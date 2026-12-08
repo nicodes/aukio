@@ -10,11 +10,11 @@ echo "##### windows: $(cmd.exe /c ver 2>/dev/null | tr -d '\r')"
 python --version
 for p in windows win_console win_net; do
   echo "##### BUILD native $p"
-  time "$G" build -o "${p}_native.exe" "$p.goose" 2>&1 | grep -v -e 'warning' -e '^ ' || true
+  time "$G" build -o "${p}_native.exe" "$p.goose" 2>&1 || true
   ls -l "${p}_native.exe" || echo "NO NATIVE BINARY for $p"
 done
 echo "##### windows.goose BACKEND=run"
-time timeout 240 "$G" run windows.goose 2>&1 | grep -v -e 'warning' -e '^ '
+time timeout 240 "$G" run windows.goose 2>&1
 echo "##### windows.goose BACKEND=native"
 time timeout 240 ./windows_native.exe 2>&1
 for p in win_console win_net; do

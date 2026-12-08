@@ -9,14 +9,14 @@ echo "##### $LABEL: $(uname -srm)"
 "$G" toolchain || true
 for p in "$@"; do
   echo "##### $LABEL BUILD native $p"
-  time "$G" build -o "${p}_native" "$p.goose" 2>&1 | grep -v -e 'warning' -e '^ ' || true
+  time "$G" build -o "${p}_native" "$p.goose" 2>&1 || true
   ls -l "${p}_native" || echo "NO NATIVE BINARY for $p"
 done
 for p in "$@"; do
   echo "##### $LABEL $(uname -m) BACKEND=run (in-process TinyCC) $p"
-  time perl -e 'alarm 240; exec @ARGV' "$G" run "$p.goose" 2>&1 | grep -v -e 'warning' -e '^ ' -e '^\(print between'
-  echo "##### exit status ${PIPESTATUS[0]} (142 = alarm)"
+  time perl -e 'alarm 240; exec @ARGV' "$G" run "$p.goose" 2>&1
+  echo "##### exit status $? (142 = alarm)"
   echo "##### $LABEL $(uname -m) BACKEND=native $p"
-  time perl -e 'alarm 240; exec @ARGV' "./${p}_native" 2>&1 | grep -v -e '^\(print between'
-  echo "##### exit status ${PIPESTATUS[0]} (142 = alarm)"
+  time perl -e 'alarm 240; exec @ARGV' "./${p}_native" 2>&1
+  echo "##### exit status $? (142 = alarm)"
 done

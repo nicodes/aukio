@@ -41,7 +41,7 @@ fn now_ns() -> i64 {
 }
 fn ms_since(t0: i64) -> i64 { return (now_ns() - t0) / 1000000; }
 
-fn u16at(b: u8[1280]&, off: i64) -> i64 { return (b[off] as i64) | ((b[off + 1] as i64) << 8); }
+fn u16at(b: u8[1280]&, off: i64) -> i64 { return b[off] | (b[off + 1] << 8); }
 
 fn reset_counts() {
     c_keydown = 0; c_keyup = 0; c_resize = 0; c_focus = 0; c_mouse = 0; c_menu = 0; c_chars = 0;
@@ -75,7 +75,7 @@ fn drain(h: u64) -> i64 {
     return total;
 }
 
-fn pending(h: u64) -> i64 { var n: u32 = 0; GetNumberOfConsoleInputEvents(h, n); return n as i64; }
+fn pending(h: u64) -> i64 { var n: u32 = 0; GetNumberOfConsoleInputEvents(h, n); return n; }
 
 fn summary() {
     print("  records: keydown=", c_keydown, " keyup=", c_keyup, " resize=", c_resize, " focus=", c_focus, " mouse=", c_mouse, " menu=", c_menu, " last_char=", c_last_char, " size=", c_last_w, "x", c_last_h);

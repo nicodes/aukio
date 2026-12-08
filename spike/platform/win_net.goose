@@ -67,7 +67,7 @@ fn drain_console() -> i64 {
         if ReadConsoleInputW(g_h, buf, 64, got) == 0 { break; }
         for i in got as i64 {
             let off = i * 20;
-            let t = (buf[off] as i64) | ((buf[off + 1] as i64) << 8);
+            let t = buf[off] | (buf[off + 1] << 8);
             total += 1;
             if t == 1 && (buf[off + 4] as i64) != 0 { g_keydown += 1; } else { g_other += 1; }
         }
