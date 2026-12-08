@@ -140,4 +140,23 @@ fn main() {
     print("reader ", aukio::take_result(tasks.readers, rd), " handle after close ", q.a.source);
     aukio::close(q.b);
     print("held ", aukio_testing::held());
+
+    print("== a host plays one end of a stream without a task");
+    aukio_testing::reset(tasks, 5);
+    var h = aukio_testing::pipe(8);
+    let w1 = aukio_testing::write(h.a, "0123456789");
+    print("wrote ", w1.n, " ", w1.err);
+    let w2 = aukio_testing::write(h.a, "ab");
+    print("full: ", w2.n, " ", w2.err);
+    var buf: u8[16] = [0; 16];
+    let r1 = aukio_testing::read(h.b, buf[..]);
+    print("read ", r1.n, " ", buf[..r1.n]);
+    let r2 = aukio_testing::read(h.b, buf[..]);
+    print("empty: ", r2.n, " ", r2.err);
+    aukio::shutdown_write(h.a);
+    let r3 = aukio_testing::read(h.b, buf[..]);
+    print("end of file: ", r3.n, " ", r3.err);
+    aukio::close(h.a);
+    aukio::close(h.b);
+    print("held ", aukio_testing::held());
 }

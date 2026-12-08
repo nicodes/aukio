@@ -99,6 +99,19 @@ fn pipe(capacity: i64) -> Pair {
     return Pair { aukio::TcpStream { a }, aukio::TcpStream { b } };
 }
 
+// Writes as much of `data` as the stream accepts, without waiting: for test code that runs outside any task and plays one
+// end of a connection (a client driving a server under test). `n` is the number of bytes moved, `Err.Again` means the
+// peer's buffer is full, and `Err.Closed` that the peer closed. Works on either backend, but waiting for room needs a task.
+fn write(stream: aukio::TcpStream, data: const u8[:]) -> aukio::Io {
+    return aukio::detail_stream_try_write(stream.source, data);
+}
+
+// Reads what is available into `out`, without waiting: the counterpart of `write`. `n` is 0 with `Err.Ok` at end of file
+// and `Err.Again` when nothing can be read yet. Run the tasks (`aukio::poll`) between calls to let the other end move.
+fn read(stream: aukio::TcpStream, out: u8[:]) -> aukio::Io {
+    return aukio::detail_stream_try_read(stream.source, out);
+}
+
 // The number of timers, wait entries, wait lists and streams the runtime holds. After every task has ended and every
 // stream is closed they must all be zero (N-LEAK-1).
 fn held() -> i64 {
