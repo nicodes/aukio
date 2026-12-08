@@ -134,7 +134,7 @@ fn main() {
     aukio_testing::reset(tasks, 4);
     var q = aukio_testing::pipe(64);
     let rd = aukio::spawn(tasks, reader { q.b });
-    aukio::poll_once(tasks, 1000000);
+    aukio::wait_until(tasks, aukio::now() + 1000000);
     aukio::close(q.a);
     aukio::run(tasks);
     print("reader ", aukio::take_result(tasks.readers, rd), " handle after close ", q.a.source);

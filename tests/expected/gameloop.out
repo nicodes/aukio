@@ -1,5 +1,6 @@
-frame 1 cursor false
-frame 2 cursor true
-frame 3 cursor true
-frame 4 cursor false
-frame 5 cursor false
+tick 1 x 1 loaded true
+tick 2 x 2 loaded true
+tick 3 x 3 loaded true
+tick 4 patrol finished after 3
+tick 4 x 3 loaded true
+tick 5 x 3 loaded true

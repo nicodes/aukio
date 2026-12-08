@@ -95,7 +95,7 @@ fn section(name: const u8[:]) {
 fn main() {
     section("a second wake in the same turn is dropped");
     let w = aukio::spawn(tasks, waiter { 50 });
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     let token = aukio::token_of(w);
     print("held while waiting ", aukio_testing::held());
     print("first wake ", aukio::detail_wake(token, aukio::Event.Timeout, -1), ", held now ", aukio_testing::held());
@@ -105,7 +105,7 @@ fn main() {
 
     section("a task woken by the first of two interests leaves nothing behind");
     aukio::spawn_detached(tasks, selector { 100 });
-    aukio::poll_once(tasks, 10000000);
+    aukio::wait_until(tasks, aukio::now() + 10000000);
     print("held while selecting ", aukio_testing::held());
     aukio::try_send(chan, Item { 1 });
     print("held after the channel won ", aukio_testing::held());
@@ -114,7 +114,7 @@ fn main() {
 
     section("a wake from inside a resume runs on the next turn");
     let s = aukio::spawn(tasks, sleeper_mark { 's' });
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
     aukio::spawn_detached(tasks, mark { 'a', 2 });
     aukio::spawn_detached(tasks, waker {});
     aukio::spawn_detached(tasks, mark { 'b', 2 });
@@ -126,16 +126,16 @@ fn main() {
     aukio::spawn_detached(tasks, ping { 1, 40 });
     aukio::spawn_detached(tasks, ping { 2, 40 });
     aukio::spawn_detached(tasks, spinner {});
-    let live = aukio::poll_once(tasks, 0);
-    print("after one poll_once: pings ", counts[0], ", spinner ", counts[2], ", live ", live);
+    let live = aukio::poll(tasks);
+    print("after one poll: pings ", counts[0], ", spinner ", counts[2], ", live ", live);
     aukio::shutdown(tasks, 10);
 
     section("a task that never waits yields every 128 operations");
     aukio::spawn_detached(tasks, spinner {});
     let d = aukio::spawn(tasks, drain { 500 });
     for i in 500 { aukio::try_send(chan, Item { 1 }); }
-    aukio::poll_once(tasks, 0);
-    aukio::poll_once(tasks, 0);
+    aukio::poll(tasks);
+    aukio::poll(tasks);
     print("drain done ", aukio::is_done(d), ", the spinner ran ", counts[3], " times while 500 values were received");
     aukio::shutdown(tasks, 10);
 
@@ -146,7 +146,7 @@ fn main() {
     let d2 = aukio::spawn(tasks, drain { 100 });
     var polls = 0;
     while !aukio::is_done(d2) {
-        aukio::poll_once(tasks, 0);
+        aukio::poll(tasks);
         polls += 1;
         if polls > 100 { break; }
     }

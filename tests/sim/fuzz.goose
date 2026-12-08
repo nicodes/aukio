@@ -61,7 +61,7 @@ fn run_seed(seed: i64) {
         aukio::detach(tasks, h);
     }
     var step = 0;
-    while aukio::poll_once(tasks, below(5000000)) > 0 {
+    while aukio::wait_until(tasks, aukio::now() + below(5000000)).live > 0 {
         aukio_testing::check_invariants();
         step += 1;
         let pick = below(n);
