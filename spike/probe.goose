@@ -5,6 +5,7 @@ extern "c" {
     fn socket(domain: i32, kind: i32, proto: i32) -> i32;
     fn socketpair(domain: i32, kind: i32, proto: i32, sv: i32[2]&) -> i32;
     fn close(fd: i32) -> i32;
+    fn usleep(us: u32) -> i32;
     fn fcntl_get(fd: i32, cmd: i32) -> i32 = "fcntl";
     fn fcntl_plain(fd: i32, cmd: i32, arg: i64) -> i32 = "fcntl";
     fn fcntl_pad(fd: i32, cmd: i32, p2: i64, p3: i64, p4: i64, p5: i64, p6: i64, p7: i64, arg: i64) -> i32 = "fcntl";
@@ -159,7 +160,10 @@ fn probe3() {
     check("connect", cr == 0);
     var ps = mkaddr(0);
     var pl: u32 = 16;
-    let ac = accept(ls, ps, pl);
+    var ac = accept(ls, ps, pl);
+    var tries = 0;
+    while ac < 0 && tries < 100 { usleep(10000); tries += 1; ac = accept(ls, ps, pl); }
+    print("accept needed ", tries, " retries (10 ms each)");
     print("accept ret=", ac, " errno=", errno());
     check("accept", ac >= 0);
     let lfl = fcntl_get(ls, 3);
