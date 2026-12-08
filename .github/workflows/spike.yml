@@ -1,0 +1,56 @@
+name: spike
+on:
+  push:
+    branches: [spike/m0-macos]
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: aardappel/goose
+          ref: 052dc6ff8d749decc0346ee1bb73dc2772385115
+          path: goose-src
+      - name: Build Goose
+        run: |
+          uname -m; sw_vers; clang --version | head -1
+          brew install ninja
+          cmake -S goose-src -B goose-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build goose-build
+          goose-build/goose --version || true
+      - name: Native builds
+        run: |
+          cd spike
+          ../goose-build/goose build -o probe_native probe.goose
+          ../goose-build/goose build -o kq_native kq.goose
+          ls -l probe_native kq_native
+      - name: probe.goose (goose run, in-process TinyCC)
+        if: always()
+        run: |
+          echo "##### ${{ matrix.os }} $(uname -m) BACKEND=run"
+          cd spike && ../goose-build/goose run probe.goose
+      - name: probe.goose (goose build, native)
+        if: always()
+        run: |
+          echo "##### ${{ matrix.os }} $(uname -m) BACKEND=native"
+          cd spike && ./probe_native
+      - name: kq.goose under pty (goose run)
+        if: always()
+        run: |
+          echo "##### ${{ matrix.os }} $(uname -m) BACKEND=run (pty via script)"
+          cd spike
+          (sleep 1; printf 'x\n'; sleep 5) | script -q /dev/null ../goose-build/goose run kq.goose
+          echo "##### BACKEND=run (no pty, plain stdin)"
+          (sleep 1; printf 'x\n'; sleep 5) | ../goose-build/goose run kq.goose || true
+      - name: kq.goose under pty (native)
+        if: always()
+        run: |
+          echo "##### ${{ matrix.os }} $(uname -m) BACKEND=native (pty via script)"
+          cd spike
+          (sleep 1; printf 'x\n'; sleep 5) | script -q /dev/null ./kq_native
