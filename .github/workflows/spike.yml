@@ -1,0 +1,58 @@
+name: spike
+on:
+  push:
+    branches: [spike/m0-platform]
+  workflow_dispatch:
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: aardappel/goose
+          ref: 052dc6ff8d749decc0346ee1bb73dc2772385115
+          path: goose-src
+      - name: Runner versions
+        shell: bash
+        run: |
+          uname -a || true
+          cmake --version | head -1
+          if [ "$RUNNER_OS" = Linux ]; then lsb_release -ds; gcc --version | head -1; clang --version | head -1 || true; ninja --version || sudo apt-get install -y ninja-build; fi
+          if [ "$RUNNER_OS" = macOS ]; then sw_vers; clang --version | head -1; fi
+      - name: Cache Goose build
+        uses: actions/cache@v4
+        with:
+          path: goose-build
+          key: goose-${{ matrix.os }}-052dc6ff-v1
+      - name: Build Goose (cold build timed)
+        if: runner.os != 'Windows'
+        run: |
+          [ -x goose-build/goose ] && echo "CACHE HIT: skipping build" && exit 0
+          [ "$RUNNER_OS" = macOS ] && brew install ninja
+          time cmake -S goose-src -B goose-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          time cmake --build goose-build
+      - name: Build Goose (MSVC, cold build timed)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          [ -x goose-build/Release/goose.exe ] && echo "CACHE HIT: skipping build" && exit 0
+          time cmake -S goose-src -B goose-build -DCMAKE_BUILD_TYPE=Release
+          time cmake --build goose-build --config Release
+      - name: Probes (Linux)
+        if: runner.os == 'Linux'
+        run: spike/platform/run_unix.sh ${{ matrix.os }} fcntl linux
+        env: { GITHUB_WORKSPACE: "${{ github.workspace }}" }
+      - name: Probes (macOS)
+        if: runner.os == 'macOS'
+        run: spike/platform/run_unix.sh ${{ matrix.os }} fcntl macos
+        env: { GITHUB_WORKSPACE: "${{ github.workspace }}" }
+      - name: Probes (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: spike/platform/run_windows.sh

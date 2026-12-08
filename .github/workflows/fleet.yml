@@ -136,6 +136,95 @@ jobs:
         working-directory: fleet/termcade
         run: mise exec -- python tests/test_installer.py
 
+  # The same repos with the minimal fixes found by the first pass: Riffle's consumer test shares GOOSE_HOME
+  # (the gfx/audio package is no longer built into the compiler), Termcade moves to Loon v0.2.0.
+  fleet-fixed:
+    name: fleet-fixed (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: aardappel/goose
+          ref: ${{ env.GOOSE_REF }}
+          path: goose-src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with: { repository: aviorstudio/termcade, path: fleet/termcade, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { repository: nicodes/riffle, path: fleet/riffle, persist-credentials: false }
+      - name: Linux packages for SDL3 and the Goose build
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config libx11-dev libxext-dev \
+            libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxss-dev libxtst-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdrm-dev libgbm-dev libudev-dev libdbus-1-dev libasound2-dev \
+            libpulse-dev libpipewire-0.3-dev
+      - name: macOS Ninja
+        if: runner.os == 'macOS'
+        run: brew install ninja
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Build Goose at the pin
+        run: |
+          SECONDS=0
+          cmake -S goose-src -B goose-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build goose-build
+          echo "TIMING goose-build ${SECONDS}s"
+          echo "$GITHUB_WORKSPACE/goose-build" >> "$GITHUB_PATH"
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
+        with:
+          version: "2026.11.7"
+          cache: false
+          install: false
+      - name: Apply the Riffle fix (consumer test reuses GOOSE_HOME)
+        working-directory: fleet/riffle
+        run: |
+          sed -i.bak 's|env = dict(os.environ, GOOSE_HOME=str(stage / "goose-home"))|env = dict(os.environ, GOOSE_HOME=os.environ.get("GOOSE_HOME") or str(stage / "goose-home"))|' tests/consumer.py
+          git diff --stat; git diff
+      - name: Apply the Termcade fix (Loon v0.2.0 and platform files)
+        working-directory: fleet/termcade
+        run: |
+          git apply --index "$GITHUB_WORKSPACE/fleet-patches/termcade-loon-0.2.0.patch"
+          git diff --cached --stat | tail -3
+      - name: riffle setup
+        if: always()
+        working-directory: fleet/riffle
+        run: mise install
+      - name: riffle build
+        if: always()
+        working-directory: fleet/riffle
+        run: mise exec -- goose fetch playback.goose && mise run build
+      - name: riffle test
+        if: always()
+        working-directory: fleet/riffle
+        run: mise run test
+      - name: termcade setup
+        if: always()
+        working-directory: fleet/termcade
+        run: mise run setup
+      - name: termcade build
+        if: always()
+        working-directory: fleet/termcade
+        run: mise run build
+      - name: termcade test
+        if: always()
+        working-directory: fleet/termcade
+        run: mise run test
+      - name: termcade installer test
+        if: always() && runner.os != 'Windows'
+        working-directory: fleet/termcade
+        run: mise exec -- python tests/test_installer.py
+
   # Riffle's audio path on Linux with NO SDL development packages: records what a bare runner does.
   linux-audio-bare:
     name: riffle audio without SDL packages (ubuntu-24.04)

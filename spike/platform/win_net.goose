@@ -3,7 +3,7 @@
 import stats;
 
 struct SockAddr { family: u16, port_hi: u8, port_lo: u8, a0: u8, a1: u8, a2: u8, a3: u8, zero: u8[8] }
-struct PollFd { fd: u64, events: i16, revents: i16, pad: u32 }
+struct PollFd { fd: u64, events: i16, revents: i16, pad 4 }
 
 extern "kernel32" {
     fn GetStdHandle(n: u32) -> u64;
@@ -81,13 +81,13 @@ fn mkaddr(port: i64) -> SockAddr {
 
 // WSAPoll(0) over up to 4 sockets (0 = unused). Returns a bitmask of entries with any revents.
 fn poll_mask(s0: u64, s1: u64, s2: u64) -> i64 {
-    var z = PollFd { fd: 0, events: 0, revents: 0, pad: 0 };
+    var z = PollFd { fd: 0, events: 0, revents: 0 };
     var fds: PollFd[4] = [z, z, z, z];
     var n: u32 = 0;
     var idx: i64[4] = [0, 0, 0, 0];
-    if s0 != 0 { fds[n as i64] = PollFd { fd: s0, events: 0x100, revents: 0, pad: 0 }; idx[n as i64] = 0; n += 1; }
-    if s1 != 0 { fds[n as i64] = PollFd { fd: s1, events: 0x100, revents: 0, pad: 0 }; idx[n as i64] = 1; n += 1; }
-    if s2 != 0 { fds[n as i64] = PollFd { fd: s2, events: 0x100, revents: 0, pad: 0 }; idx[n as i64] = 2; n += 1; }
+    if s0 != 0 { fds[n as i64] = PollFd { fd: s0, events: 0x100, revents: 0 }; idx[n as i64] = 0; n += 1; }
+    if s1 != 0 { fds[n as i64] = PollFd { fd: s1, events: 0x100, revents: 0 }; idx[n as i64] = 1; n += 1; }
+    if s2 != 0 { fds[n as i64] = PollFd { fd: s2, events: 0x100, revents: 0 }; idx[n as i64] = 2; n += 1; }
     if n == 0 { return 0; }
     let r = WSAPoll(fds, n, 0);
     if r < 0 { print("WSAPoll error ", WSAGetLastError()); return -1; }
