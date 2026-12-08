@@ -39,7 +39,8 @@ fn measure(kind: i64, copies: i64, target: i64) -> i64 {
 }
 
 fn row(kind: i64, label: const u8[:], target: i64, report: bool) {
-    let crowded = measure(kind, 1000, target);
+    // The quick check only proves that every kind runs; the real run uses 1000 tasks.
+    let crowded = measure(kind, if report { 1000 } else { 20 }, target);
     let resident = measure(kind, 8, target);
     if report { print(label, ": ", resident, " ns per resume with 8 tasks alive, ", crowded, " ns with 1000"); }
 }
