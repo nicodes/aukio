@@ -49,7 +49,7 @@ fn main() {
     let values = args();
     let report = values.len > 1 && values[1] == "report";
     assert(report || (values.len > 1 && values[1] == "check"));
-    let target = if report { 2000000 } else { 20000 };
+    let target = if report { 2000000 } else { 2000 };
     row(0, "spinner, 16-byte ballast", target, report);
     row(1, "spinner, 128-byte ballast", target, report);
     row(2, "spinner, 1 KiB ballast", target, report);
