@@ -36,6 +36,7 @@ var freq:      i64    = 1;
 var timer:     u64    = 0;
 var console:   u64    = 0;
 var last_size: i64    = 0;
+var screen:    u64    = 0;
 var handles:   u64[2] = [0, 0];
 var info_buf:  u8[32] = [0; 32];
 
@@ -60,8 +61,8 @@ fn u16at(off: i64) -> i64 {
 
 // The console window's size, packed as width * 65536 + height, plus the buffer's, or 0 without a console.
 fn console_size() -> i64 {
-    if console == 0 { return 0; }
-    if GetConsoleScreenBufferInfo(console, info_buf) == 0 { return 0; }
+    if screen == 0 { return 0; }
+    if GetConsoleScreenBufferInfo(screen, info_buf) == 0 { return 0; }
     // CONSOLE_SCREEN_BUFFER_INFO: dwSize (x, y), cursor, attributes, then the window rectangle (left, top, right, bottom).
     let bx = u16at(0);
     let by = u16at(2);
@@ -78,6 +79,9 @@ fn init() {
     let h = GetStdHandle(4294967286);
     var mode: u32 = 0;
     if h != 0 && h != 18446744073709551615 && GetConsoleMode(h, mode) != 0 { console = h; }
+    // The size comes from the screen buffer, which standard output (not input) names.
+    let o = GetStdHandle(4294967285);
+    if o != 0 && o != 18446744073709551615 && GetConsoleMode(o, mode) != 0 { screen = o; }
     last_size = console_size();
 }
 
