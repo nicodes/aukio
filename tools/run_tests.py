@@ -39,7 +39,7 @@ ABORTS = [
 ]
 LAYOUT_IMPORTS = [
     'import aukio from "../../..";',
-    'import luxor from "../luxor";',
+    'import library from "../library";',
     "import platform.aukio;",
     "import handlers;",
 ]

@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="An async runtime for Goose: coroutine tasks in a typed task table, sleeps, timeouts, select and channels.">
+  <meta name="theme-color" content="#101419">
+  <meta property="og:title" content="Guides · Aukio">
+  <meta property="og:description" content="An async runtime for Goose: coroutine tasks in a typed task table, sleeps, timeouts, select and channels.">
+
+  <title>Guides · Aukio</title>
+  <link rel="canonical" href="https://nicodes.github.io/aukio/guide/">
+
+  <link rel="stylesheet" href="../assets/site.css">
+  <script src="../assets/site.js" defer></script>
+
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="masthead">
+    <div class="wrap masthead-inner">
+      <a class="brand" href="../" aria-label="Aukio home"><span class="brand-icon" aria-hidden="true">A</span>Aukio</a>
+      <nav class="navigation" aria-label="Main navigation"><a href="../start/">Quickstart</a><a href="../guide/" aria-current="page">Guides</a><a href="../api/">API</a><a href="../commands/">Commands</a><a href="https://github.com/nicodes/aukio">GitHub</a></nav>
+    </div>
+  </header>
+  <main id="main">
+<div class="docs-layout wrap">
+  <aside class="on-page">
+    <nav aria-label="On this page">
+      <details open><summary>Getting started</summary><div class="on-page-subsections" role="group" aria-label="Getting started topics"><a href="#basics">The task table</a>
+<a href="#spawn-run">Spawning and running</a>
+<a href="#results">Results</a></div></details>
+      <details open><summary>Waiting, timeouts and channels</summary><div class="on-page-subsections" role="group" aria-label="Waiting, timeouts and channels topics"><a href="#waiting">Timeouts and select</a>
+<a href="#channels">Channels</a>
+<a href="#networking">Networking</a></div></details>
+      <details open><summary>Project layout</summary><div class="on-page-subsections" role="group" aria-label="Project layout topics"><a href="#layout">The platform file</a>
+<a href="#import-order">Import order does not matter</a></div></details>
+      <details open><summary>Writing coroutines</summary><div class="on-page-subsections" role="group" aria-label="Writing coroutines topics"><a href="#writing">Rules of the road</a>
+<a href="#examples">The examples</a></div></details>
+    </nav>
+  </aside>
+  <article class="article">
+    <h1 class="visually-hidden">Guides</h1>
+<style>
+/* Aukio site-local styles. The shared theme files stay untouched. */
+.article table { width: 100%; border-collapse: collapse; margin: 1.1rem 0; font-size: .94rem; }
+.article th, .article td { text-align: left; vertical-align: top; padding: .6rem .75rem; border-bottom: 1px solid var(--line); }
+.article th { color: var(--text); background: var(--raised); font-weight: 650; }
+.article td { color: var(--muted); background: var(--panel); }
+.article td code, .article th code, .article li code, .article dd code, .article dt code {
+  color: var(--text); background: var(--raised); border-radius: .2em; padding: .1em .25em; font-size: .92em;
+}
+.article .table-scroll { overflow-x: auto; }
+.article ul, .article ol { color: var(--muted); max-width: 75ch; padding-left: 1.3rem; }
+.article li + li { margin-top: .35rem; }
+.article h3 { margin-top: 1.8rem; margin-bottom: .75rem; font-size: clamp(1.3rem, 2vw, 1.65rem); letter-spacing: -.025em; }
+.article section > h3:first-of-type { margin-top: 1.4rem; }
+.article dl { max-width: 75ch; }
+.article dt { margin-top: .85rem; color: var(--text); font-weight: 650; }
+.article dd { margin: .2rem 0 0; color: var(--muted); }
+.article .api-map { max-width: none; }
+.article .api-map dt { margin-top: 0; }
+.article .api-map dd a { color: inherit; }
+.api-entry { margin: 1rem 0; border: 1px solid var(--line); border-radius: .65rem; background: var(--panel); overflow: hidden; scroll-margin-top: 6rem; }
+.api-entry:target { border-color: var(--mint); }
+.api-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .7rem; padding: .55rem .9rem; background: var(--raised); font: 650 .95rem/1.4 var(--mono); }
+.api-head a:not(.api-source) { color: var(--text); text-decoration: none; }
+.api-kind { color: var(--lavender); font-weight: 500; }
+.api-source { margin-left: auto; font-weight: 400; font-size: .8rem; color: var(--muted); }
+.api-entry pre { overflow-x: auto; padding: .8rem .9rem; font: .88rem/1.6 var(--mono); border-bottom: 1px solid var(--line); }
+.api-entry p { padding: .75rem .9rem; max-width: none; }
+.sound-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: .8rem; margin: 1.1rem 0; }
+.sound { padding: .8rem .9rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--panel); }
+.sound strong { display: block; color: var(--text); margin-bottom: .1rem; }
+.sound span { display: block; color: var(--muted); font-size: .88rem; margin-bottom: .55rem; }
+.sound audio { width: 100%; height: 2.4rem; }
+.home-body { padding-block: 1rem 4rem; }
+.home-body > section + section { margin-top: 3rem; padding-top: 2.4rem; border-top: 1px solid var(--line); }
+.home-body h2 { margin-bottom: .9rem; font-size: clamp(1.7rem, 3vw, 2.28rem); letter-spacing: -.044em; }
+.home-body p { max-width: 75ch; color: var(--muted); }
+.home-body p + p { margin-top: .85rem; }
+.home-body p code, .home-body dd code { color: var(--text); background: var(--raised); border-radius: .2em; padding: .1em .25em; font-size: .92em; }
+</style>
+<section>
+  <h2 id="basics">Getting started</h2>
+  <h3 id="task-table">The task table</h3>
+  <p>A task is a coroutine frame stored in an array. Your program declares one array of <code>aukio::Cell</code> per coroutine, inside a <code>root struct</code>, and a typed global to hold it. <code>aukio::spawn</code> finds the array whose element type matches the coroutine you pass, so the runtime knows nothing about your types.</p>
+  <h3 id="spawn-run">Spawning and running</h3>
+  <p><code>aukio::spawn(tasks, greet { "ada", 3 })</code> starts a task and returns an <code>aukio::Handle</code>. <code>aukio::spawn_detached</code> starts one nobody will read a result from. <code>aukio::run(tasks)</code> resumes tasks until none is left. A game or UI loop calls <code>aukio::poll_once(tasks, budget_ns)</code> once per frame instead: it runs what is ready, fires due timers and returns within the budget.</p>
+  <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>gameloop-tasks.goose</strong><button type="button" class="copy" data-copy aria-label="Copy gameloop-tasks.goose" hidden></button></div><pre tabindex="0"><code>// tasks.goose
+var visible = false;
+var frames = 0;
+
+fn set_cursor_visible(on: bool) { visible = on; }
+fn update_game() { frames += 1; }
+fn draw_frame() { print(&quot;frame &quot;, frames, &quot; cursor &quot;, visible); }
+
+coro fn blink(period_ms: i64) yield aukio::Waits resume aukio::Event {
+    var on = false;
+    loop { on = !on; set_cursor_visible(on); aukio_sleep(period_ms); }
+}
+
+root struct Tasks { blinks: aukio::Cell&lt;blink&gt;[&gt;..] = [] }
+var tasks: Tasks = Tasks { .. };</code></pre></div>
+  <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>gameloop-main.goose</strong><button type="button" class="copy" data-copy aria-label="Copy gameloop-main.goose" hidden></button></div><pre tabindex="0"><code>// main.goose
+import aukio from &quot;../..&quot;;
+import platform.aukio;
+import tasks;
+
+fn main() {
+    aukio::spawn_detached(tasks, blink { 50 });
+    // The literal example loops forever; this one stops after six frames so it can be tested.
+    for _ in 6 {
+        let frame_start = aukio::now();
+        update_game();                                   // the game&#x27;s own fixed step
+        draw_frame();
+        // Give aukio whatever is left of a 16.6 ms frame: it runs ready tasks, fires due
+        // timers and polls the OS, and returns by the end of the budget. A negative budget
+        // (an overrun frame) is treated as zero: run what is ready, poll without blocking.
+        aukio::poll_once(tasks, 16_600_000 - (aukio::now() - frame_start));
+    }
+}</code></pre></div>
+  <h3 id="results">Results</h3>
+  <p>A coroutine that returns a value hands it back through <code>aukio::take_result(tasks.greets, handle)</code>. Pass the task kind's own array so Goose can infer the result type. Taking the result of a task that has not finished aborts the program.</p>
+</section>
+<section>
+  <h2 id="waiting">Waiting, timeouts and channels</h2>
+  <h3 id="timeouts">Timeouts and select</h3>
+  <p><code>aukio_timeout(2000, read_reply { c })</code> runs a child coroutine but stops it after two seconds, and gives the child frame back with a verdict. <code>aukio_select2(a, b)</code> runs two children until one finishes. Both return the finished child frames, and you read a result with Goose's <code>result()</code>. Write a nested combinator as a frame literal, <code>aukio_timeout(1000, aukio_select2 { a, b })</code>, not as a call.</p>
+  <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>timeouts-tasks.goose</strong><button type="button" class="copy" data-copy aria-label="Copy timeouts-tasks.goose" hidden></button></div><pre tabindex="0"><code>// tasks.goose
+struct Conn { id: i64 }
+var conns: Conn[&gt;..] = [];
+
+// Stand-in for a protocol reply: takes `ms` milliseconds and returns `v`.
+coro fn read_reply(c: Conn&amp;&lt;u32 in conns&gt;) -&gt; i64 yield aukio::Waits resume aukio::Event {
+    aukio_sleep(c.id * 30);
+    return c.id;
+}
+
+coro fn fetch_with_deadline(c: Conn&amp;&lt;u32 in conns&gt;) -&gt; bool yield aukio::Waits resume aukio::Event {
+    // Run read_reply, but stop it after 2 seconds. Stopping it loses no memory,
+    // because everything lasting lives in `c`, outside the frame.
+    let t = aukio_timeout(2000, read_reply { c });
+    if !t.finished { print(&quot;timed out&quot;); return false; }
+    print(&quot;reply length &quot;, result(t.child));
+    return true;
+}
+
+coro fn first_of(a: Conn&amp;&lt;u32 in conns&gt;, b: Conn&amp;&lt;u32 in conns&gt;) yield aukio::Waits resume aukio::Event {
+    // Resume both children; whichever finishes first wins, and the other is dropped.
+    let s = aukio_select2(read_reply { a }, read_reply { b });
+    print(&quot;first reply from &quot;, if s.which == 0 { &quot;a&quot; } else { &quot;b&quot; });
+}
+
+root struct Tasks { fetches: aukio::Cell&lt;fetch_with_deadline&gt;[&gt;..] = [], firsts: aukio::Cell&lt;first_of&gt;[&gt;..] = [] }
+var tasks: Tasks = Tasks { .. };</code></pre></div>
+  <h3 id="channels">Channels</h3>
+  <p>A bounded <code>aukio::Channel</code> carries values between tasks. Construct it with its capacity, send with <code>aukio_send</code> and receive with <code>aukio_recv&lt;T&gt;</code>, whose type argument is written out. <code>aukio::close_channel</code> lets receivers drain what is left and then see it closed.</p>
+  <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>channels-tasks.goose</strong><button type="button" class="copy" data-copy aria-label="Copy channels-tasks.goose" hidden></button></div><pre tabindex="0"><code>// tasks.goose
+struct Job { id: i64 }
+fn handle(job: Job) { print(&quot;job &quot;, job.id); }
+
+var jobs = aukio::Channel&lt;Job&gt; { cap: 64 };         // bounded; capacity fixed at construction
+
+coro fn producer() yield aukio::Waits resume aukio::Event {
+    for i in 1000 { aukio_send(jobs, Job { id: i }); }  // waits when full; T inferred from the value
+    aukio::close_channel(jobs);
+}
+
+coro fn consumer() yield aukio::Waits resume aukio::Event {
+    loop {
+        let r = aukio_recv&lt;Job&gt;(jobs);              // waits when empty; the type is explicit (draft 4)
+        guard r.ok else { return; }                 // closed and drained
+        handle(r.value);
+    }
+}
+
+root struct Tasks { producers: aukio::Cell&lt;producer&gt;[&gt;..] = [], consumers: aukio::Cell&lt;consumer&gt;[&gt;..] = [] }
+var tasks: Tasks = Tasks { .. };</code></pre></div>
+  <h3 id="networking">Networking</h3>
+  <p>The socket types and operations exist so programs written against them compile, but every operation reports <code>aukio::Err.Unsupported</code> for now. The echo server below compiles and runs, and prints that it could not listen.</p>
+  <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>echo-tasks.goose</strong><button type="button" class="copy" data-copy aria-label="Copy echo-tasks.goose" hidden></button></div><pre tabindex="0"><code>// tasks.goose
+import slot_pool;
+
+// Per-connection state lives in the app&#x27;s pool; frames refer to it by a 4-byte link.
+// The buffer must live here, outside the frame: a coroutine cannot pass its own
+// locals by reference to the coroutines it calls.
+struct Conn { stream: aukio::TcpStream, buf: u8[4096] }
+var conns = slot_pool&lt;Conn&gt; {};
+
+coro fn serve(c: Conn&amp;&lt;u32 in conns.items&gt;) yield aukio::Waits resume aukio::Event {
+    loop {
+        let r = aukio_read(c.stream, c.buf[..]);   // reads into the slice, waiting if needed
+        guard r.err == aukio::Err.Ok &amp;&amp; r.n &gt; 0 else { break; }
+        let w = aukio_write_all(c.stream, c.buf[..r.n]);
+        guard w.err == aukio::Err.Ok else { break; }
+    }
+    aukio::close(c.stream);
+    conns.free_ref(c);
+}
+
+coro fn accept_loop(port: u16) yield aukio::Waits resume aukio::Event {
+    let l = aukio::tcp_listen(aukio::any_v4(port));     // listen never waits: an ordinary fn
+    guard l.err == aukio::Err.Ok else { print(&quot;listen failed: &quot;, l.err); return; }
+    loop {
+        let a = aukio_accept(l.listener);
+        if a.err == aukio::Err.Again { continue; }       // a peer gave up before accept: retry
+        if a.err != aukio::Err.Ok { aukio_sleep(50); continue; }   // out of fds: back off (3.13)
+        let ci = conns.alloc_index(Conn { stream: a.stream, .. });
+        aukio::spawn_detached(tasks, serve { conns.items[ci] });
+    }
+}
+
+root struct Tasks { servers: aukio::Cell&lt;serve&gt;[&gt;..] = [], acceptors: aukio::Cell&lt;accept_loop&gt;[&gt;..] = [] }
+var tasks: Tasks = Tasks { .. };</code></pre></div>
+</section>
+<section>
+  <h2 id="layout">Project layout</h2>
+  <h3 id="platform-file">The platform file</h3>
+  <p>Import <code>platform.aukio</code> in your main file before your tasks. It is generated by <code>tools/gen_platform.goose</code> and selects exactly one of <code>aukio.sys.linux</code>, <code>aukio.sys.macos</code> and <code>aukio.sys.windows</code>, so your code never branches on the operating system. See <a href="../commands/#platform">the platform generator</a>.</p>
+  <h3 id="import-order">Import order does not matter</h3>
+  <p>A coroutine can call another only if the compiler lays the callee's frame out first, and which comes first normally depends on file and import order. Aukio carries a layout anchor per coroutine in <code>src/frames.goose</code>, so you can import in any order. The repository's test runs a three-package program, an application on a library on Aukio, with its imports in all 24 orders. If you split your own coroutines across files and one calls another, keep both reachable from the typed task table, or add an anchor; <a href="../commands/#layout-error">the error message and its fix</a> are in the troubleshooting list.</p>
+</section>
+<section>
+  <h2 id="writing">Writing coroutines</h2>
+  <h3 id="rules">Rules of the road</h3>
+  <ul>
+    <li>Every task coroutine is declared <code>yield aukio::Waits resume aukio::Event</code>.</li>
+    <li>Every task coroutine needs a reachable <code>yield</code>, even one that may finish at once. Aukio's own operations that never wait carry <code>if false { let ev = yield aukio::Waits {}; }</code> for this reason.</li>
+    <li>A coroutine returns one value; use a struct when there is more to say.</li>
+    <li>Keep buffers and shared state outside the frame, in a global, a pool or your root struct: a coroutine's own locals cannot be passed by reference to a coroutine it calls.</li>
+    <li>Do not hold a growable local, or a pending <code>defer</code>, across a call that waits.</li>
+    <li>Take a channel or other shared structure by reference (<code>ch: aukio::Channel&lt;T&gt;&amp;</code>) in a coroutine.</li>
+  </ul>
+  <h3 id="examples">The examples</h3>
+  <p>Each example is two files in <code>examples/NAME/</code> and a download here: <a href="../assets/hello-tasks.goose" download>hello</a>, <a href="../assets/echo-tasks.goose" download>echo</a>, <a href="../assets/gameloop-tasks.goose" download>game loop</a>, <a href="../assets/timeouts-tasks.goose" download>timeouts</a> and <a href="../assets/channels-tasks.goose" download>channels</a> (the task files; each has a matching <code>-main.goose</code>).</p>
+</section>
+
+  </article>
+</div>
+  </main>
+</body>
+</html>

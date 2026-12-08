@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="An async runtime for Goose: coroutine tasks in a typed task table, sleeps, timeouts, select and channels.">
+  <meta name="theme-color" content="#101419">
+  <meta property="og:title" content="Commands · Aukio">
+  <meta property="og:description" content="An async runtime for Goose: coroutine tasks in a typed task table, sleeps, timeouts, select and channels.">
+
+  <title>Commands · Aukio</title>
+  <link rel="canonical" href="https://nicodes.github.io/aukio/commands/">
+
+  <link rel="stylesheet" href="../assets/site.css">
+  <script src="../assets/site.js" defer></script>
+
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="masthead">
+    <div class="wrap masthead-inner">
+      <a class="brand" href="../" aria-label="Aukio home"><span class="brand-icon" aria-hidden="true">A</span>Aukio</a>
+      <nav class="navigation" aria-label="Main navigation"><a href="../start/">Quickstart</a><a href="../guide/">Guides</a><a href="../api/">API</a><a href="../commands/" aria-current="page">Commands</a><a href="https://github.com/nicodes/aukio">GitHub</a></nav>
+    </div>
+  </header>
+  <main id="main">
+<div class="docs-layout wrap">
+  <aside class="on-page">
+    <nav aria-label="On this page">
+      <a href="#tasks">Mise tasks</a>
+      <a href="#goose">The Goose compiler</a>
+      <a href="#platform">The platform generator</a>
+      <a href="#environment">Environment variables</a>
+      <a href="#troubleshooting">Troubleshooting</a>
+    </nav>
+  </aside>
+  <article class="article">
+    <h1 class="visually-hidden">Commands</h1>
+<style>
+/* Aukio site-local styles. The shared theme files stay untouched. */
+.article table { width: 100%; border-collapse: collapse; margin: 1.1rem 0; font-size: .94rem; }
+.article th, .article td { text-align: left; vertical-align: top; padding: .6rem .75rem; border-bottom: 1px solid var(--line); }
+.article th { color: var(--text); background: var(--raised); font-weight: 650; }
+.article td { color: var(--muted); background: var(--panel); }
+.article td code, .article th code, .article li code, .article dd code, .article dt code {
+  color: var(--text); background: var(--raised); border-radius: .2em; padding: .1em .25em; font-size: .92em;
+}
+.article .table-scroll { overflow-x: auto; }
+.article ul, .article ol { color: var(--muted); max-width: 75ch; padding-left: 1.3rem; }
+.article li + li { margin-top: .35rem; }
+.article h3 { margin-top: 1.8rem; margin-bottom: .75rem; font-size: clamp(1.3rem, 2vw, 1.65rem); letter-spacing: -.025em; }
+.article section > h3:first-of-type { margin-top: 1.4rem; }
+.article dl { max-width: 75ch; }
+.article dt { margin-top: .85rem; color: var(--text); font-weight: 650; }
+.article dd { margin: .2rem 0 0; color: var(--muted); }
+.article .api-map { max-width: none; }
+.article .api-map dt { margin-top: 0; }
+.article .api-map dd a { color: inherit; }
+.api-entry { margin: 1rem 0; border: 1px solid var(--line); border-radius: .65rem; background: var(--panel); overflow: hidden; scroll-margin-top: 6rem; }
+.api-entry:target { border-color: var(--mint); }
+.api-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .7rem; padding: .55rem .9rem; background: var(--raised); font: 650 .95rem/1.4 var(--mono); }
+.api-head a:not(.api-source) { color: var(--text); text-decoration: none; }
+.api-kind { color: var(--lavender); font-weight: 500; }
+.api-source { margin-left: auto; font-weight: 400; font-size: .8rem; color: var(--muted); }
+.api-entry pre { overflow-x: auto; padding: .8rem .9rem; font: .88rem/1.6 var(--mono); border-bottom: 1px solid var(--line); }
+.api-entry p { padding: .75rem .9rem; max-width: none; }
+.sound-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: .8rem; margin: 1.1rem 0; }
+.sound { padding: .8rem .9rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--panel); }
+.sound strong { display: block; color: var(--text); margin-bottom: .1rem; }
+.sound span { display: block; color: var(--muted); font-size: .88rem; margin-bottom: .55rem; }
+.sound audio { width: 100%; height: 2.4rem; }
+.home-body { padding-block: 1rem 4rem; }
+.home-body > section + section { margin-top: 3rem; padding-top: 2.4rem; border-top: 1px solid var(--line); }
+.home-body h2 { margin-bottom: .9rem; font-size: clamp(1.7rem, 3vw, 2.28rem); letter-spacing: -.044em; }
+.home-body p { max-width: 75ch; color: var(--muted); }
+.home-body p + p { margin-top: .85rem; }
+.home-body p code, .home-body dd code { color: var(--text); background: var(--raised); border-radius: .2em; padding: .1em .25em; font-size: .92em; }
+</style>
+<section>
+  <h2 id="tasks">Mise tasks</h2>
+  <p>Run every command from a checkout, through Mise so that it uses the locked tools and the pinned Goose compiler.</p>
+  <div class="table-scroll"><table>
+    <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><code>mise run help</code></td><td>Lists the tasks. Works offline.</td></tr>
+      <tr><td><code>mise run setup</code></td><td>Installs the locked CMake, Ninja and Python, builds the pinned Goose compiler into <code>.artifacts/goose-build</code> and writes <code>platform/aukio.goose</code> for each program that imports it.</td></tr>
+      <tr><td><code>mise run build</code></td><td>Builds every example as a native executable in release and debug and checks what each prints.</td></tr>
+      <tr><td><code>mise run test</code></td><td>Runs the four test groups below.</td></tr>
+      <tr><td><code>mise run test:lint</code></td><td>Goose formatting, a type check of every example and test program, a layout anchor for every non-generic coroutine, and a tree with no source other than Goose.</td></tr>
+      <tr><td><code>mise run test:unit</code></td><td>Runs the examples, the three-package layout test in all 24 import orders and the platform test on both Goose backends: in process with <code>goose run</code> and as native executables.</td></tr>
+      <tr><td><code>mise run test:integration</code></td><td>Imports Aukio from a separate package with its own generated platform file.</td></tr>
+      <tr><td><code>mise run test:security</code></td><td>Checks that spawning an unknown task kind and taking an unfinished result abort, and that the platform generator rejects anything but <code>linux</code>, <code>macos</code> and <code>windows</code>.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+<section>
+  <h2 id="goose">The Goose compiler</h2>
+  <p>Coroutines are on Goose <code>main</code> only. <code>goose.pin</code> names the commit, and <code>tools/setup_goose.py</code> clones <code>aardappel/goose</code> read-only, builds that exact commit with CMake and Ninja and every bundled package compiled in, then checks that <code>goose --version</code> names the pin. Nothing is patched. On Linux install the SDL development packages first.</p>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>sudo apt-get install -y pkg-config libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdrm-dev libgbm-dev libudev-dev libdbus-1-dev libasound2-dev libpulse-dev libpipewire-0.3-dev</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <p>The commands you will use most, run through Mise:</p>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>mise exec -- goose run examples/hello/main.goose</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>mise exec -- goose run --debug examples/hello/main.goose</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>mise exec -- goose build examples/hello/main.goose -o hello</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>mise exec -- goose format --check .</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <p><code>--debug</code> turns on overflow, range and tag checks. <code>goose run</code> compiles in process and needs no C compiler; <code>goose build</code> needs one.</p>
+</section>
+<section>
+  <h2 id="platform">The platform generator</h2>
+  <p>Goose has no compile-time platform constant, so each program that uses Aukio imports a generated file that picks the operating-system backend. The generator takes the program's directory and the operating system, and writes only <code>platform/aukio.goose</code> there.</p>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>mise exec -- goose run tools/gen_platform.goose -- examples/hello linux</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <p>The operating system is <code>linux</code>, <code>macos</code> or <code>windows</code>; the generator rejects anything else. A Goose program cannot learn its own operating system without binding a platform library, so the caller names it. In a Mise task use <code>{{os()}}</code>. On Windows alone the generator can tell by itself, from the <code>OS=Windows_NT</code> environment variable, when you leave the argument out. The generated file contains one line, <code>import aukio.sys.linux;</code> (or <code>macos</code> or <code>windows</code>). Generated <code>platform/</code> directories are git-ignored and never committed. <a href="../assets/gen_platform.goose" download>Download gen_platform.goose</a>.</p>
+</section>
+<section>
+  <h2 id="environment">Environment variables</h2>
+  <div class="table-scroll"><table>
+    <thead><tr><th>Variable</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>GOOSE_HOME</code></td><td>Where Goose keeps fetched packages. Mise sets it to <code>.artifacts/goose</code> inside the checkout.</td></tr>
+      <tr><td><code>AUKIO_NATIVE</code></td><td>Set to <code>0</code> to make <code>test:unit</code> skip the native backend on a machine without a C compiler. Any other value, or none, builds and runs native executables too.</td></tr>
+      <tr><td><code>AUKIO_FETCH_REF</code></td><td>A commit of <code>nicodes/aukio</code>. When set, <code>test:integration</code> also imports Aukio over git at that commit, through Goose's package manager, and runs it.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+<section>
+  <h2 id="troubleshooting">Troubleshooting</h2>
+  <h3 id="missing-platform">cannot find the module platform.aukio</h3>
+  <p>The program imports <code>platform.aukio</code> and the generated file does not exist. Run <code>mise run setup</code> in a checkout, or run the generator for your own program directory as shown above.</p>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>goose run main.goose</code></figcaption><pre>main.goose:2: error: cannot find the module platform.aukio, looked for
+    /path/to/program/platform/aukio.goose</pre></figure>
+  <h3 id="layout-error">called while its own frame is being laid out</h3>
+  <p>One of your coroutines calls another that the compiler had not laid out yet. Aukio's own coroutines carry layout anchors, so they never cause this. For your own coroutines, keep them reachable from the typed task table (<code>var tasks: Tasks = Tasks { .. };</code>), or add a one-line anchor next to the table for each coroutine that others call across files: <code>var anchor_second: second[..1] = [];</code>.</p>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>goose run main.goose</code></figcaption><pre>main.goose:1: error: coro fn second is called while its own frame is being laid out: a coroutine's frame holds those of the coroutines it calls, so a coroutine cannot call itself, directly or through another (coroutines.md 4.4)</pre></figure>
+  <h3 id="redundant-reference">warning: redundant &amp;</h3>
+  <p>Passing a global such as a channel to <code>aukio_send</code> or <code>aukio_recv</code> prints <code>warning: redundant &amp;: jobs binds by reference here without it</code>. It is harmless: a coroutine must take such a parameter by reference, and the warning appears anyway.</p>
+  <h3 id="sdl-headers">The Goose build asks for X11 or Wayland</h3>
+  <p>The compiler is built with every bundled package, and one of them builds SDL, which needs window-system headers even though Aukio never opens a window. Install the packages listed above.</p>
+</section>
+
+  </article>
+</div>
+  </main>
+</body>
+</html>

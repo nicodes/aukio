@@ -2,7 +2,7 @@ import src.types.types;
 import src.core.net;
 
 // Every task kind needs a reachable yield (draft 28), so an operation that may finish at once carries one that
-// never runs. The socket operations report `Err.Unsupported` until the TCP milestone.
+// never runs. The socket operations report `Err.Unsupported` until sockets arrive.
 
 // Waits for a connection on `listener`.
 coro fn aukio_accept(listener: aukio::TcpListener) -> aukio::Accept yield aukio::Waits resume aukio::Event {

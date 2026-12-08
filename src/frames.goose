@@ -1,4 +1,4 @@
-// Layout anchors (draft 2 in the project's upstream notes). A global that holds a coroutine's frame makes the
+// Layout anchors (draft 2). A global that holds a coroutine's frame makes the
 // compiler lay that frame out, and everything it calls, while it checks the globals, before the order-dependent
 // step that fails when a coroutine calls one declared after it. One anchor per non-generic coroutine, written as
 // `var aukio_anchor_<name>: aukio_<name>[..1] = [];`; the lint task checks that none is missing. Generic

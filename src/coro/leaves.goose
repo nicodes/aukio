@@ -1,5 +1,5 @@
 // Coroutines are top-level `aukio_*` functions, not `aukio::*`: a coroutine inside a namespace generates C that
-// does not compile (draft 1 in the project's upstream notes). If Goose fixes it, `aukio_x` becomes `aukio::x`.
+// does not compile (draft 1). If Goose fixes it, `aukio_x` becomes `aukio::x`.
 import src.types.types;
 import src.core.clock;
 
