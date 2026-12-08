@@ -176,6 +176,14 @@ fn signal_end(signo: i32) {
     wanted = wanted & ~signal_bit(signo);
     put_change(0, signo as u64, EVFILT_SIGNAL, EV_DELETE, 0);
     apply(1);
+    // The report did not consume the blocked signal: take it now, so the next wait does not find it pending and report
+    // the same delivery twice.
+    sigpending(pend_buf);
+    if get_le_mask(pend_buf) & signal_bit(signo) != 0 {
+        put64mask(mask_buf, signal_bit(signo));
+        var got: i32 = 0;
+        sigwait(mask_buf, got);
+    }
     released = released | signal_bit(signo);
 }
 

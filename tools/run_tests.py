@@ -14,6 +14,7 @@ without a C compiler. An expected file may contain `{os}`, replaced by the opera
 
 from itertools import permutations
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -254,11 +255,12 @@ def terminal():
 
 
 def timing():
-    """The 60 Hz pacing test. It gates on Linux and Windows and only reports on macOS, whose virtual machines are too
-    noisy to judge (a real-Mac check is separate)."""
+    """The 60 Hz pacing test. It gates on x64 Linux and Windows and only reports on macOS and arm64 Linux, whose shared
+    virtual machines pause for several milliseconds at random (an 8 ms stall measured on the arm64 runner while the same
+    code held 40 microseconds on x64); a real-Mac check is separate."""
     goose = goose_binary()
     program = "tests/real/jitter.goose"
-    mode = "report" if os_name() == "macos" else "gate"
+    mode = "report" if os_name() == "macos" or platform.machine().lower() in ("aarch64", "arm64") else "gate"
     stage = tempfile.mkdtemp(prefix="aukio-timing-", dir=ensure_artifacts())
     try:
         done = execute([goose, "run", "--debug", program, "--", mode])
