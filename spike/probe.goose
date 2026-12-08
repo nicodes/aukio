@@ -45,6 +45,21 @@ fn set_nonblock(fd: i32) -> bool {
     return (fcntl_get(fd, 3) & 4) != 0;
 }
 
+fn select_mode() {
+    let s = socket(2, 1, 0);
+    let b = fcntl_get(s, 3);
+    fcntl_pad(s, 4, 0, 0, 0, 0, 0, 0, b | 4);
+    if (fcntl_get(s, 3) & 4) != 0 { mode = 2; }
+    close(s);
+    if mode == 0 {
+        let s2 = socket(2, 1, 0);
+        fcntl_plain(s2, 4, b | 4);
+        if (fcntl_get(s2, 3) & 4) != 0 { mode = 1; }
+        close(s2);
+    }
+    print("selected mode (1 plain, 2 padded, 0 none): ", mode);
+}
+
 fn probe1() {
     print("== probe1: fcntl routes");
     // route 1: padded binding
@@ -65,8 +80,6 @@ fn probe1() {
     let plain_ok = (a2 & 4) != 0;
     check("fcntl plain 3-arg F_SETFL O_NONBLOCK", plain_ok);
     close(s);
-    if plain_ok { mode = 1; } else if pad_ok { mode = 2; }
-    print("selected mode (1 plain, 2 padded, 0 none): ", mode);
     // FD_CLOEXEC via F_SETFD(2)/F_GETFD(1), both bindings, each on a fresh socket
     s = socket(2, 1, 0);
     let c0 = fcntl_get(s, 1);
@@ -177,8 +190,9 @@ fn probe5() {
 }
 
 fn main() {
-    probe1();
+    select_mode();
     probe2();
     probe3();
     probe5();
+    probe1();
 }

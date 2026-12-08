@@ -34,12 +34,12 @@ jobs:
         if: always()
         run: |
           echo "##### ${{ matrix.os }} $(uname -m) BACKEND=run"
-          cd spike && ../goose-build/goose run probe.goose
+          cd spike && perl -e 'alarm 60; exec @ARGV' ../goose-build/goose run probe.goose
       - name: probe.goose (goose build, native)
         if: always()
         run: |
           echo "##### ${{ matrix.os }} $(uname -m) BACKEND=native"
-          cd spike && ./probe_native
+          cd spike && perl -e 'alarm 60; exec @ARGV' ./probe_native
       - name: kq.goose under pty (goose run)
         if: always()
         run: |
