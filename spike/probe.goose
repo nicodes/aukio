@@ -67,15 +67,28 @@ fn probe1() {
     close(s);
     if plain_ok { mode = 1; } else if pad_ok { mode = 2; }
     print("selected mode (1 plain, 2 padded, 0 none): ", mode);
-    // FD_CLOEXEC via F_SETFD(2)/F_GETFD(1)
+    // FD_CLOEXEC via F_SETFD(2)/F_GETFD(1), both bindings, each on a fresh socket
     s = socket(2, 1, 0);
     let c0 = fcntl_get(s, 1);
-    var c1 = 0;
-    var c1set = -99;
-    if mode == 1 { c1set = fcntl_plain(s, 2, 1); } else { c1set = fcntl_pad(s, 2, 0, 0, 0, 0, 0, 0, 1); }
-    c1 = fcntl_get(s, 1);
-    print("F_GETFD before=", c0, " F_SETFD ret=", c1set, " after=", c1);
-    check("FD_CLOEXEC via F_SETFD", (c1 & 1) != 0 && (c0 & 1) == 0);
+    let rp = fcntl_pad(s, 2, 0, 0, 0, 0, 0, 0, 1);
+    let cp = fcntl_get(s, 1);
+    print("padded F_GETFD before=", c0, " F_SETFD ret=", rp, " after=", cp);
+    check("FD_CLOEXEC via padded F_SETFD", (cp & 1) != 0 && (c0 & 1) == 0);
+    close(s);
+    s = socket(2, 1, 0);
+    let rq = fcntl_plain(s, 2, 1);
+    let cq = fcntl_get(s, 1);
+    print("plain  F_SETFD ret=", rq, " after=", cq);
+    check("FD_CLOEXEC via plain F_SETFD", (cq & 1) != 0);
+    close(s);
+    // plain F_SETFL after polluting the stack slot with junk (fcntl_pad ignores args for F_GETFL)
+    s = socket(2, 1, 0);
+    let fl = fcntl_get(s, 3);
+    fcntl_pad(s, 3, 7, 7, 7, 7, 7, 7, 0x7777);
+    let rj = fcntl_plain(s, 4, fl | 4);
+    let aj = fcntl_get(s, 3);
+    print("plain F_SETFL after stack junk: ret=", rj, " before=", fl, " after=", aj);
+    check("fcntl plain F_SETFL after stack junk", aj == (fl | 4));
     close(s);
 }
 
