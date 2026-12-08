@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="An async runtime for Goose: coroutine tasks in a typed task table, sleeps, timeouts, select and channels.">
+  <meta name="description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, and a deterministic simulation backend.">
   <meta name="theme-color" content="#101419">
   <meta property="og:title" content="Guides · Aukio">
-  <meta property="og:description" content="An async runtime for Goose: coroutine tasks in a typed task table, sleeps, timeouts, select and channels.">
+  <meta property="og:description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, and a deterministic simulation backend.">
 
   <title>Guides · Aukio</title>
   <link rel="canonical" href="https://nicodes.github.io/aukio/guide/">
@@ -29,10 +29,14 @@
     <nav aria-label="On this page">
       <details open><summary>Getting started</summary><div class="on-page-subsections" role="group" aria-label="Getting started topics"><a href="#basics">The task table</a>
 <a href="#spawn-run">Spawning and running</a>
-<a href="#results">Results</a></div></details>
+<a href="#results">Results</a>
+<a href="#cancellation">Cancellation</a></div></details>
       <details open><summary>Waiting, timeouts and channels</summary><div class="on-page-subsections" role="group" aria-label="Waiting, timeouts and channels topics"><a href="#waiting">Timeouts and select</a>
 <a href="#channels">Channels</a>
-<a href="#networking">Networking</a></div></details>
+<a href="#sync">Oneshot and notify</a>
+<a href="#timers">Timers</a>
+<a href="#networking">Streams</a></div></details>
+      <details open><summary>The simulation backend</summary><div class="on-page-subsections" role="group" aria-label="The simulation backend topics"><a href="#simulation">Choosing it and seeding it</a></div></details>
       <details open><summary>Project layout</summary><div class="on-page-subsections" role="group" aria-label="Project layout topics"><a href="#layout">The platform file</a>
 <a href="#import-order">Import order does not matter</a></div></details>
       <details open><summary>Writing coroutines</summary><div class="on-page-subsections" role="group" aria-label="Writing coroutines topics"><a href="#writing">Rules of the road</a>
@@ -121,7 +125,9 @@ fn main() {
     }
 }</code></pre></div>
   <h3 id="results">Results</h3>
-  <p>A coroutine that returns a value hands it back through <code>aukio::take_result(tasks.greets, handle)</code>. Pass the task kind's own array so Goose can infer the result type. Taking the result of a task that has not finished aborts the program.</p>
+  <p>A coroutine that returns a value hands it back through <code>aukio::take_result(tasks.greets, handle)</code>. Pass the task kind's own array so Goose can infer the result type. Taking the result of a task that has not finished aborts the program, and so does using a handle after its task slot was reused (<code>a stale task handle was used</code>). <code>aukio::detach</code> gives up a result, and <code>aukio_join(tasks, handle)</code> waits for another task to finish.</p>
+  <h3 id="cancellation">Cancellation</h3>
+  <p><code>aukio::cancel(tasks, handle, 50)</code> asks a task to stop: its next wait returns <code>aukio::Err.Cancelled</code> and a well-behaved task cleans up and returns. If it has not finished after the grace period in milliseconds, the runtime kills it and frees its slot. <code>aukio::kill</code> skips the grace. <code>aukio::shutdown(tasks, 1000)</code> cancels everything and runs until the tasks are gone or the deadline passes.</p>
 </section>
 <section>
   <h2 id="waiting">Waiting, timeouts and channels</h2>
@@ -155,12 +161,12 @@ coro fn first_of(a: Conn&amp;&lt;u32 in conns&gt;, b: Conn&amp;&lt;u32 in conns&
 root struct Tasks { fetches: aukio::Cell&lt;fetch_with_deadline&gt;[&gt;..] = [], firsts: aukio::Cell&lt;first_of&gt;[&gt;..] = [] }
 var tasks: Tasks = Tasks { .. };</code></pre></div>
   <h3 id="channels">Channels</h3>
-  <p>A bounded <code>aukio::Channel</code> carries values between tasks. Construct it with its capacity, send with <code>aukio_send</code> and receive with <code>aukio_recv&lt;T&gt;</code>, whose type argument is written out. <code>aukio::close_channel</code> lets receivers drain what is left and then see it closed.</p>
+  <p>A bounded <code>aukio::Channel</code> carries values between tasks. Make it with <code>aukio::channel&lt;T&gt;(capacity)</code>, send with <code>aukio_send</code> and receive with <code>aukio_recv&lt;T&gt;</code>, whose type argument is written out. <code>aukio::close_channel</code> lets receivers drain what is left and then see it closed.</p>
   <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>channels-tasks.goose</strong><button type="button" class="copy" data-copy aria-label="Copy channels-tasks.goose" hidden></button></div><pre tabindex="0"><code>// tasks.goose
 struct Job { id: i64 }
 fn handle(job: Job) { print(&quot;job &quot;, job.id); }
 
-var jobs = aukio::Channel&lt;Job&gt; { cap: 64 };         // bounded; capacity fixed at construction
+var jobs = aukio::channel&lt;Job&gt;(64);                  // bounded; capacity fixed at construction
 
 coro fn producer() yield aukio::Waits resume aukio::Event {
     for i in 1000 { aukio_send(jobs, Job { id: i }); }  // waits when full; T inferred from the value
@@ -177,8 +183,12 @@ coro fn consumer() yield aukio::Waits resume aukio::Event {
 
 root struct Tasks { producers: aukio::Cell&lt;producer&gt;[&gt;..] = [], consumers: aukio::Cell&lt;consumer&gt;[&gt;..] = [] }
 var tasks: Tasks = Tasks { .. };</code></pre></div>
-  <h3 id="networking">Networking</h3>
-  <p>The socket types and operations exist so programs written against them compile, but every operation reports <code>aukio::Err.Unsupported</code> for now. The echo server below compiles and runs, and prints that it could not listen.</p>
+  <h3 id="sync">Oneshot and notify</h3>
+  <p><code>aukio::Oneshot</code> carries one value, read with <code>aukio_recv_once</code>, and <code>aukio::Notify</code> wakes tasks that wait in <code>aukio_notified</code>. <code>aukio_join2</code> and <code>aukio_join3</code> run children until all finish, and <code>aukio_select3</code> picks the first of three. A combinator may wait on at most 8 interests across its children; nest the selects for more.</p>
+  <h3 id="timers">Timers</h3>
+  <p>Timers sit in a hierarchical wheel with one-millisecond ticks and exact nanosecond deadlines. <code>aukio_sleep_ns</code> and <code>aukio_sleep_until</code> are the precise forms, and <code>aukio_tick</code> with an <code>aukio::Missed</code> policy keeps a periodic loop on schedule when a tick is late.</p>
+  <h3 id="networking">Streams</h3>
+  <p>Streams are read with <code>aukio_read</code> and written with <code>aukio_write</code> or <code>aukio_write_all</code>. Until the operating-system backends land, the only streams are the simulation backend's in-memory pipes, and <code>aukio::tcp_listen</code> reports <code>aukio::Err.Unsupported</code>. The echo server below compiles and runs, and prints that it could not listen.</p>
   <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>echo-tasks.goose</strong><button type="button" class="copy" data-copy aria-label="Copy echo-tasks.goose" hidden></button></div><pre tabindex="0"><code>// tasks.goose
 import slot_pool;
 
@@ -215,6 +225,84 @@ root struct Tasks { servers: aukio::Cell&lt;serve&gt;[&gt;..] = [], acceptors: a
 var tasks: Tasks = Tasks { .. };</code></pre></div>
 </section>
 <section>
+  <h2 id="simulation">The simulation backend</h2>
+  <h3 id="use-sim">Choosing it and seeding it</h3>
+  <p><code>aukio_testing::use_sim(seed)</code> selects a backend with a virtual clock that moves only when every task is idle, a seeded random generator and in-memory streams made by <code>aukio_testing::pipe</code>. <code>aukio_testing::faults</code> makes reads and writes fail spuriously, return short or reset, in parts per thousand. The same seed gives the same run, byte for byte, so a failing test is a seed. <code>aukio_testing::held</code> counts the timers, wait entries and streams the runtime still holds; it is zero when a program has cleaned up.</p>
+  <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>simulation-tasks.goose</strong><button type="button" class="copy" data-copy aria-label="Copy simulation-tasks.goose" hidden></button></div><pre tabindex="0"><code>// tasks.goose
+// A client and a server talk over an in-memory stream on the simulation backend. The stream holds 8 bytes, so both
+// sides must wait for each other, and injected faults make reads and writes short or spurious.
+
+// Every buffer is a range of this one array: frames that hold slices of two different globals cannot be handed back
+// together by a combinator (draft 41).
+var io: u8[64] = [0; 64];
+
+// Echoes what arrives until the client closes its end. Returns the number of bytes echoed.
+coro fn server(s: aukio::TcpStream) -&gt; i64 yield aukio::Waits resume aukio::Event {
+    var stream = s;
+    var total = 0;
+    loop {
+        let r = aukio_read(stream, io[..8]);
+        guard r.err == aukio::Err.Ok &amp;&amp; r.n &gt; 0 else { break; }
+        let w = aukio_write_all(stream, io[..r.n]);
+        guard w.err == aukio::Err.Ok else { break; }
+        total += r.n;
+    }
+    aukio::close(stream);
+    return total;
+}
+
+// Sends a message, reads the echo back, and does it again after 10 milliseconds, a number of times.
+coro fn client(s: aukio::TcpStream, rounds: i64) -&gt; i64 yield aukio::Waits resume aukio::Event {
+    var stream = s;
+    var echoed = 0;
+    for round in rounds {
+        let text = &quot;round x, hello&quot;;
+        for i in text.len { io[32 + i] = text[i]; }
+        io[32 + 6] = &#x27;0&#x27; + round as u8;
+        let w = aukio_write_all(stream, io[32..32 + text.len]);
+        guard w.err == aukio::Err.Ok else { break; }
+        var got = 0;
+        while got &lt; text.len {
+            let r = aukio_read(stream, io[48 + got..48 + text.len]);
+            guard r.err == aukio::Err.Ok &amp;&amp; r.n &gt; 0 else { break; }
+            got += r.n;
+        }
+        print(&quot;at &quot;, aukio::now() / 1000000, &quot; ms the client read back: &quot;, io[48..48 + got]);
+        echoed += got;
+        aukio_sleep(10);
+    }
+    aukio::close(stream);
+    return echoed;
+}
+
+root struct Tasks {
+    servers: aukio::Cell&lt;server&gt;[&gt;..] = [],
+    clients: aukio::Cell&lt;client&gt;[&gt;..] = [],
+}
+var tasks: Tasks = Tasks { .. };</code></pre></div>
+  <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>simulation-main.goose</strong><button type="button" class="copy" data-copy aria-label="Copy simulation-main.goose" hidden></button></div><pre tabindex="0"><code>// main.goose
+import aukio from &quot;../..&quot;;
+import platform.aukio;
+import tasks;
+
+fn main() {
+    // Choose the simulation backend with a seed: the same seed makes the same run, byte for byte.
+    aukio_testing::use_sim(42);
+    aukio_testing::faults(42, aukio_testing::Faults { again: 200, short_io: 300, reset: 0 });
+    let p = aukio_testing::pipe(8);
+    let s = aukio::spawn(tasks, server { p.b });
+    let c = aukio::spawn(tasks, client { p.a, 3 });
+    aukio::run(tasks);
+    print(&quot;the server echoed &quot;, aukio::take_result(tasks.servers, s), &quot; bytes, the client read &quot;, aukio::take_result(tasks.clients, c));
+    print(&quot;the runtime holds &quot;, aukio_testing::held(), &quot; timers, wait entries and streams&quot;);
+}</code></pre></div>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>mise exec -- goose run examples/simulation/main.goose</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption><pre>at 0 ms the client read back: round 0, hello
+at 10 ms the client read back: round 1, hello
+at 20 ms the client read back: round 2, hello
+the server echoed 42 bytes, the client read 42
+the runtime holds 0 timers, wait entries and streams</pre></figure>
+</section>
+<section>
   <h2 id="layout">Project layout</h2>
   <h3 id="platform-file">The platform file</h3>
   <p>Import <code>platform.aukio</code> in your main file before your tasks. It is generated by <code>tools/gen_platform.goose</code> and selects exactly one of <code>aukio.sys.linux</code>, <code>aukio.sys.macos</code> and <code>aukio.sys.windows</code>, so your code never branches on the operating system. See <a href="../commands/#platform">the platform generator</a>.</p>
@@ -230,10 +318,11 @@ var tasks: Tasks = Tasks { .. };</code></pre></div>
     <li>A coroutine returns one value; use a struct when there is more to say.</li>
     <li>Keep buffers and shared state outside the frame, in a global, a pool or your root struct: a coroutine's own locals cannot be passed by reference to a coroutine it calls.</li>
     <li>Do not hold a growable local, or a pending <code>defer</code>, across a call that waits.</li>
+    <li>A combinator's children may slice only one global array (Goose rejects frames that mix two globals).</li>
     <li>Take a channel or other shared structure by reference (<code>ch: aukio::Channel&lt;T&gt;&amp;</code>) in a coroutine.</li>
   </ul>
   <h3 id="examples">The examples</h3>
-  <p>Each example is two files in <code>examples/NAME/</code> and a download here: <a href="../assets/hello-tasks.goose" download>hello</a>, <a href="../assets/echo-tasks.goose" download>echo</a>, <a href="../assets/gameloop-tasks.goose" download>game loop</a>, <a href="../assets/timeouts-tasks.goose" download>timeouts</a> and <a href="../assets/channels-tasks.goose" download>channels</a> (the task files; each has a matching <code>-main.goose</code>).</p>
+  <p>Each example is two files in <code>examples/NAME/</code> and a download here: <a href="../assets/hello-tasks.goose" download>hello</a>, <a href="../assets/echo-tasks.goose" download>echo</a>, <a href="../assets/gameloop-tasks.goose" download>game loop</a>, <a href="../assets/timeouts-tasks.goose" download>timeouts</a> and <a href="../assets/channels-tasks.goose" download>channels</a> and <a href="../assets/simulation-tasks.goose" download>simulation</a> (the task files; each has a matching <code>-main.goose</code>).</p>
 </section>
 
   </article>

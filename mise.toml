@@ -42,22 +42,15 @@ run = [
 ]
 
 [tasks."test:lint"]
-description = "Check formatting, that every example and test program type-check, layout anchors and the pure-Goose tree"
+description = "Check formatting, that every example and test program type-checks, layout anchors and the pure-Goose tree"
 run = [
     "goose format --check .",
-    "goose check tests/security/unknown_kind.goose",
-    "goose check tests/platform/main.goose",
-    "goose check tests/layout/app/main.goose",
-    "goose check examples/hello/main.goose",
-    "goose check examples/echo/main.goose",
-    "goose check examples/gameloop/main.goose",
-    "goose check examples/timeouts/main.goose",
-    "goose check examples/channels/main.goose",
+    "python tools/run_tests.py check",
     "python tools/lint.py",
 ]
 
 [tasks."test:unit"]
-description = "Run the examples, the three-package layout test in all import orders and the platform test on both Goose backends"
+description = "Run the examples, the unit programs, the three-package layout test in all import orders and the platform test on both Goose backends"
 run = "python tools/run_tests.py unit"
 
 [tasks."test:integration"]

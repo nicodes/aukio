@@ -7,11 +7,20 @@
 // `platform/aukio.goose`, which imports exactly one of `aukio.sys.linux`, `aukio.sys.macos` and
 // `aukio.sys.windows`.
 import .src.types.types;
-import .src.core.clock;
+import .src.time.clock;
+import .src.time.wheel;
+import .src.time.interval;
+import .src.core.state;
+import .src.io.source;
+import .src.io.net;
+import .src.core.register;
 import .src.core.tasks;
-import .src.core.channel;
-import .src.core.net;
+import .src.core.leaf;
+import .src.sync.sync;
+import .src.sim.pipe;
+import .src.sim.testing;
 import .src.coro.leaves;
+import .src.coro.compound;
 import .src.coro.channel;
 import .src.coro.net;
 import .src.coro.comb;

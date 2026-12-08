@@ -1,0 +1,57 @@
+== wake times are exact on every level
+sleeper 0 woke at 1 wanted 1
+sleeper 1 woke at 999999 wanted 999999
+sleeper 2 woke at 1000000 wanted 1000000
+sleeper 3 woke at 1500000 wanted 1500000
+sleeper 4 woke at 63000000 wanted 63000000
+sleeper 5 woke at 64000000 wanted 64000000
+sleeper 6 woke at 65000000 wanted 65000000
+sleeper 7 woke at 4095000000 wanted 4095000000
+sleeper 8 woke at 4096000000 wanted 4096000000
+sleeper 9 woke at 262143000000 wanted 262143000000
+sleeper 10 woke at 262144000000 wanted 262144000000
+sleeper 11 woke at 16777216000000 wanted 16777216000000
+sleeper 12 woke at 1073741824000000 wanted 1073741824000000
+sleeper 13 woke at 68719476735000000 wanted 68719476735000000
+wheel empty true held 0
+== 2^36 ms and beyond
+sleeper 3 woke at 5000000 wanted 5000000
+sleeper 0 woke at 68719476736000000 wanted 68719476736000000
+sleeper 1 woke at 68719476737000000 wanted 68719476737000000
+sleeper 2 woke at 200000000000000000 wanted 200000000000000000
+wheel empty true held 0
+== the earliest deadline is exact and removal updates it
+next deadline 7777777
+after killing the earliest 3000000000
+after killing the next 70000000000
+after killing the last true held 0
+== timers at the same instant fire in the order they were set
+sleeper 0 woke at 10000000 wanted 10000000
+sleeper 1 woke at 10000000 wanted 10000000
+sleeper 2 woke at 10000000 wanted 10000000
+sleeper 3 woke at 10000000 wanted 10000000
+sleeper 4 woke at 10000000 wanted 10000000
+sleeper 5 woke at 10000000 wanted 10000000
+== cascading while the clock is advanced by hand
+after 99.999999 ms: live 2 held 2
+sleeper 1 woke at 100000000 wanted 100000000
+sleeper 2 woke at 5000000000 wanted 5000000000
+== intervals: burst, delay and skip
+tick 0 at 10 ms, next 20
+tick 1 at 35 ms, next 30
+tick 2 at 60 ms, next 40
+tick 3 at 85 ms, next 50
+tick 0 at 120 ms, next 130
+tick 1 at 145 ms, next 155
+tick 2 at 170 ms, next 180
+tick 3 at 195 ms, next 205
+tick 0 at 230 ms, next 240
+tick 1 at 255 ms, next 260
+tick 2 at 280 ms, next 290
+tick 3 at 305 ms, next 310
+next_tick 110 145 140 110
+== poll_once spends its budget on the virtual clock
+after 0.5 ms: live 1 now 500000
+marker 1
+after 1.1 ms: live 0 now 1100000
+negative budget 0 now 1100000

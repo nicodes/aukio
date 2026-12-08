@@ -4,10 +4,18 @@
 // `var aukio_anchor_<name>: aukio_<name>[..1] = [];`; the lint task checks that none is missing. Generic
 // coroutines need none: they are laid out where they are instantiated.
 import .coro.leaves;
+import .coro.compound;
+import .coro.channel;
 import .coro.net;
 
-var aukio_anchor_sleep:     aukio_sleep[..1]     = [];
-var aukio_anchor_yield_now: aukio_yield_now[..1] = [];
-var aukio_anchor_accept:    aukio_accept[..1]    = [];
-var aukio_anchor_read:      aukio_read[..1]      = [];
-var aukio_anchor_write_all: aukio_write_all[..1] = [];
+var aukio_anchor_yield_now:   aukio_yield_now[..1]   = [];
+var aukio_anchor_sleep_until: aukio_sleep_until[..1] = [];
+var aukio_anchor_sleep_ns:    aukio_sleep_ns[..1]    = [];
+var aukio_anchor_sleep:       aukio_sleep[..1]       = [];
+var aukio_anchor_tick:        aukio_tick[..1]        = [];
+var aukio_anchor_join_token:  aukio_join_token[..1]  = [];
+var aukio_anchor_notified:    aukio_notified[..1]    = [];
+var aukio_anchor_accept:      aukio_accept[..1]      = [];
+var aukio_anchor_read:        aukio_read[..1]        = [];
+var aukio_anchor_write:       aukio_write[..1]       = [];
+var aukio_anchor_write_all:   aukio_write_all[..1]   = [];

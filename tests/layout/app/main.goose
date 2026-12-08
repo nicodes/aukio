@@ -6,7 +6,7 @@ import handlers;
 
 fn main() {
     print(aukio_sys::os());
-    tasks.conns.push(aukio::Cell<lib_conn<Tasks>> { frame: lib_conn<Tasks> { tasks, 3 }, state: 0, deadline: aukio::NO_DEADLINE, detached: false });
+    aukio::spawn(tasks, lib_conn<Tasks> { tasks, 3 });
     aukio::run(tasks);
     print("results ", result(tasks.conns[0].frame), " ", result(tasks.get_user[0].frame), " at ", aukio::now() / 1000000);
 }

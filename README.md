@@ -1,10 +1,10 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c08768ebd8bfe1a4cd8b882879599431be8a277a4251b89669a06fee726b3914 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5612f73800c9c3b528087fba66836afb7bb717debc0a21a3915229c17ae42d2f -->
 
 # Aukio
 
 Aukio is an async runtime for Goose. Tasks are Goose coroutines that wait with ordinary calls, such as `aukio_sleep(100)`. A task table that the application declares holds the coroutine frames, and `aukio::run` drives them.
 
-Aukio is an early skeleton. Today it runs coroutine tasks, sleeps, timeouts, `aukio_select2` and bounded channels on a simulated clock that jumps to the next deadline, so programs finish instantly and deterministically. Real timers, sockets and operating-system waiting are not there yet, and the API will change.
+Aukio is early. Today it runs on a simulated operating system: a scheduler and task table, cancellation with a grace period, a hierarchical timer wheel, select and join, channels and sync primitives, and a deterministic backend with in-memory streams and fault injection (`aukio_testing::use_sim(seed)`), so the same seed repeats a run exactly. Real sockets and operating-system waiting are not there yet, and the API will change.
 
 [Documentation](https://nicodes.github.io/aukio/)
 

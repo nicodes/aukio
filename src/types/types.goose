@@ -1,25 +1,67 @@
 namespace aukio;
 
-// The types every task shares. These are skeleton shapes: they are enough to run the documented
-// examples on the simulated clock, and will be replaced by the full wait protocol.
+// The types every task shares.
 
-// A deadline that never arrives.
+// A deadline that never arrives. A task that yields it waits for its interests only.
 let NO_DEADLINE: i64 = 9223372036854775807;
 
-// What a task asks to wait for when it yields. `deadline` is in nanoseconds on the runtime clock.
-struct Waits { deadline: i64 = 9223372036854775807 }
+// One thing a task waits for. A task names up to eight of them in `Waits`.
+enum Interest {
+    // A source has data to read, or has been closed or failed.
+    Readable { source: u64 },
+    // A source accepts data, or has been closed or failed.
+    Writable { source: u64 },
+    // Another task finishes. `token` is the untyped name of the awaited task.
+    Task { token: u64 },
+    // A wait list is woken: a channel, a notify, a oneshot or any other app-placed primitive.
+    List { list: u32 },
+    // Run again on a later turn: a voluntary yield.
+    Now,
+}
 
-// What wakes a task: `Start` for the first resume, `Ready` when its wait is over, `Timeout` when a deadline passed.
-enum Event { Start, Ready, Timeout }
+// What a task asks for when it yields: up to eight interests and an optional deadline in nanoseconds on the
+// runtime clock.
+struct Waits { items: Interest[..8] = [], deadline: i64 = NO_DEADLINE }
 
-// Names one spawned task of kind `T` (the coroutine's frame type).
+// What a task is resumed with.
+enum Event {
+    // The first resume of a task. Goose drops the value of the first resume, so no task ever sees it.
+    Start,
+    // The interest at `index` fired. `readiness` carries the read, write, hangup and error bits for a source, 0 for
+    // a normal wake and 1 for a joined task that was killed.
+    Ready { index: u8, readiness: u8 },
+    // The deadline passed first.
+    Timeout,
+    // The task was asked to stop. Delivered once.
+    Cancel,
+}
+
+// Names one spawned task of kind `T` (the coroutine's frame type). A handle is a flat value: copy it, store it
+// anywhere, send it through a channel. A handle that is never taken or detached keeps its slot.
 struct Handle<T> { index: u32, generation: u32 }
 
-// One task: the coroutine frame plus the runtime's bookkeeping. 0 is new, 1 waiting, 2 finished, 3 result taken.
-struct Cell<T> { frame: T, state: u8 = 0, deadline: i64 = 9223372036854775807, detached: bool = false }
+// One task kind's storage: the application's task table holds one `Cell<T>[>..]` array per coroutine type. The
+// runtime keeps the bookkeeping outside the cell, so a cell is exactly its frame.
+struct Cell<T> { frame: T }
 
 // What a failed operation reports.
-enum Err { Ok, Again, Closed, Unsupported }
+enum Err {
+    Ok,
+    Closed,
+    Reset,
+    Refused,
+    TimedOut,
+    Cancelled,
+    Again,
+    AddrInUse,
+    AddrNotAvailable,
+    NotFound,
+    PermissionDenied,
+    TooManyFiles,
+    Invalid,
+    Unsupported,
+    Os { code: i32 },
+}
 
 // The result of `aukio_timeout`: the child frame as it stopped, and whether it finished before the deadline.
 struct Timed<T> { child: T, finished: bool }
@@ -27,5 +69,21 @@ struct Timed<T> { child: T, finished: bool }
 // The result of `aukio_select2`: which child finished first (0 or 1) and both frames as they stopped.
 struct Sel2<A, B> { which: i64, a: A, b: B }
 
-// What `aukio_recv` returns: `ok` is false when the channel is closed and drained.
+// The result of `aukio_select3`: which child finished first (0, 1 or 2) and the three frames as they stopped.
+struct Sel3<A, B, C> { which: i64, a: A, b: B, c: C }
+
+// The result of `aukio_join2`: both children, finished.
+struct Join2<A, B> { a: A, b: B }
+
+// The result of `aukio_join3`: all three children, finished.
+struct Join3<A, B, C> { a: A, b: B, c: C }
+
+// What `aukio_recv` and `aukio_recv_once` return: `ok` is false when the channel is closed and drained.
 struct Recv<T> { ok: bool, value: T }
+
+// How `aukio::next_tick` treats ticks that were missed: `Burst` fires them back to back, `Delay` restarts the
+// period from now and `Skip` jumps to the next tick on the original grid.
+enum Missed { Burst, Delay, Skip }
+
+// What `aukio_read` and `aukio_write` return: the error and the number of bytes moved.
+struct Io { n: i64, err: Err }

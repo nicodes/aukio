@@ -8,7 +8,7 @@ import sys
 
 from common import ARTIFACTS, EXE, ROOT, goose_binary, run
 
-EXAMPLES = ("hello", "echo", "gameloop", "timeouts", "channels")
+EXAMPLES = ("hello", "echo", "gameloop", "timeouts", "channels", "simulation")
 OUTPUT = ARTIFACTS / "build"
 
 
