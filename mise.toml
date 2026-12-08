@@ -29,7 +29,7 @@ run = [
 ]
 
 [tasks.build]
-description = "Build and verify every example as a native executable, in release and debug"
+description = "Build and verify every example as a native executable, in release and debug, and report each task frame size against its budget"
 run = "python tools/build.py"
 
 [tasks.test]
@@ -37,6 +37,7 @@ description = "Run the lint, unit, integration and security checks"
 run = [
     { task = "test:lint" },
     { task = "test:unit" },
+    { task = "test:sim" },
     { task = "test:integration" },
     { task = "test:security" },
 ]
@@ -52,6 +53,10 @@ run = [
 [tasks."test:unit"]
 description = "Run the examples, the unit programs, the three-package layout test in all import orders and the platform test on both Goose backends"
 run = "python tools/run_tests.py unit"
+
+[tasks."test:sim"]
+description = "Run the seeded wake-protocol fuzzer, with the runtime's invariants checked after every poll, on both Goose backends"
+run = "python tools/run_tests.py sim"
 
 [tasks."test:integration"]
 description = "Check a separate package importing Aukio with its own generated platform file"

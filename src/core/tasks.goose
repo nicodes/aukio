@@ -322,9 +322,9 @@ fn shutdown<TT>(tasks: TT&, deadline_ms: i64) {
         let before = detail_now_ns;
         poll_once(tasks, limit - detail_now_ns);
         // On the virtual clock, work that never waits takes no time, so a task that ignores the cancel and never
-        // waits would never reach the deadline: each busy poll costs a microsecond.
+        // waits would never reach the deadline: each busy poll (up to 128 turns) costs 100 microseconds.
         if detail_now_ns == before && detail_has_ready() {
-            detail_now_ns += 1000;
+            detail_now_ns += 100000;
             detail_wheel_advance(detail_now_ns);
         }
     }

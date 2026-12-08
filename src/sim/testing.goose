@@ -77,3 +77,31 @@ fn slots_in_use() -> i64 {
     for h in aukio::detail_heads { if h.state != aukio::detail_FREE { n += 1; } }
     return n;
 }
+
+// Checks the runtime's own bookkeeping and aborts with a message on the first inconsistency: a waiting task has a
+// registration, no other task has one, every timer and wait entry belongs to a registration (or a cancel grace), and
+// the count of unfinished tasks is right. Cheap enough to call after every poll in a test.
+fn check_invariants() {
+    var timers = 0;
+    var entries = 0;
+    var unfinished = 0;
+    var graces = 0;
+    for slot in aukio::detail_heads.len {
+        let h = aukio::detail_heads[slot];
+        if h.state == aukio::detail_FREE { continue; }
+        if h.state != aukio::detail_DONE { unfinished += 1; }
+        if h.state == aukio::detail_WAITING {
+            aukio::detail_require(h.regs.len > 0, "invariant: a waiting task has nothing that can wake it");
+        } else {
+            aukio::detail_require(h.regs.len == 0, "invariant: a task that is not waiting still has registrations");
+        }
+        if h.grace >= 0 { graces += 1; }
+        for i in h.regs.len {
+            if h.regs[i].kind == aukio::detail_R_TIMER { timers += 1; }
+            else if h.regs[i].kind == aukio::detail_R_WAIT { entries += 1; }
+        }
+    }
+    aukio::detail_require(unfinished == aukio::detail_live, "invariant: the live task count is wrong");
+    aukio::detail_require(timers + graces == aukio::detail_timer_count, "invariant: a timer belongs to no task");
+    aukio::detail_require(entries == aukio::detail_entry_count, "invariant: a wait entry belongs to no task");
+}

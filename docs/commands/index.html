@@ -84,10 +84,11 @@
     <tbody>
       <tr><td><code>mise run help</code></td><td>Lists the tasks. Works offline.</td></tr>
       <tr><td><code>mise run setup</code></td><td>Installs the locked CMake, Ninja and Python, builds the pinned Goose compiler into <code>.artifacts/goose-build</code> and writes <code>platform/aukio.goose</code> for each program that imports it.</td></tr>
-      <tr><td><code>mise run build</code></td><td>Builds every example as a native executable in release and debug and checks what each prints.</td></tr>
+      <tr><td><code>mise run build</code></td><td>Builds every example as a native executable in release and debug, checks what each prints and reports the largest task frames against their budget.</td></tr>
       <tr><td><code>mise run test</code></td><td>Runs the test groups below.</td></tr>
-      <tr><td><code>mise run test:lint</code></td><td>Goose formatting, a type check of every example and test program, a layout anchor for every non-generic coroutine, and a tree with no source other than Goose.</td></tr>
+      <tr><td><code>mise run test:lint</code></td><td>Goose formatting, a type check of every example and test program, a size budget for every task frame, a layout anchor for every non-generic coroutine, and a tree with no source other than Goose.</td></tr>
       <tr><td><code>mise run test:unit</code></td><td>Runs the examples, the unit programs, the three-package layout test in all 24 import orders and the platform test on both Goose backends: in process with <code>goose run</code> and as native executables.</td></tr>
+      <tr><td><code>mise run test:sim</code></td><td>Runs the seeded wake-protocol fuzzer, 2000 seeds of random tasks cancelled and killed at random, with the runtime's invariants checked after every poll and no timer, wait entry or slot left at the end, on both Goose backends.</td></tr>
       <tr><td><code>mise run test:integration</code></td><td>Imports Aukio from a separate package with its own generated platform file.</td></tr>
       <tr><td><code>mise run test:security</code></td><td>Checks that spawning an unknown task kind, taking an unfinished result, a stale handle or stream, a deadlock, a second reader of one stream and an over-wide select all abort, and that the platform generator rejects anything but <code>linux</code>, <code>macos</code> and <code>windows</code>.</td></tr>
     </tbody>
