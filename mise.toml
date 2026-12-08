@@ -1,0 +1,69 @@
+min_version = "2026.11.7"
+
+[tools]
+cmake = "4.1.2"
+ninja = "1.13.1"
+python = "3.13.11"
+
+[settings]
+lockfile = true
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64"]
+task.run_auto_install = false
+
+[env]
+GOOSE_HOME = "{{config_root}}/.artifacts/goose"
+PYTHONUTF8 = "1"
+PYTHONDONTWRITEBYTECODE = "1"
+_.path = ["{{config_root}}/.artifacts/goose-build"]
+
+[tasks.help]
+description = "List the implemented tasks"
+run = "mise tasks ls"
+
+[tasks.setup]
+description = "Install the toolchain, build the pinned Goose compiler and write the git-ignored platform files"
+run = [
+    "mise install --locked",
+    "python tools/setup_goose.py",
+    "python tools/gen_platforms.py {{os()}}",
+]
+
+[tasks.build]
+description = "Build and verify every example as a native executable, in release and debug"
+run = "python tools/build.py"
+
+[tasks.test]
+description = "Run the lint, unit, integration and security checks"
+run = [
+    { task = "test:lint" },
+    { task = "test:unit" },
+    { task = "test:integration" },
+    { task = "test:security" },
+]
+
+[tasks."test:lint"]
+description = "Check formatting, that every example and test program type-check, layout anchors and the pure-Goose tree"
+run = [
+    "goose format --check .",
+    "goose check tests/security/unknown_kind.goose",
+    "goose check tests/platform/main.goose",
+    "goose check tests/layout/app/main.goose",
+    "goose check examples/hello/main.goose",
+    "goose check examples/echo/main.goose",
+    "goose check examples/gameloop/main.goose",
+    "goose check examples/timeouts/main.goose",
+    "goose check examples/channels/main.goose",
+    "python tools/lint.py",
+]
+
+[tasks."test:unit"]
+description = "Run the examples, the three-package layout test in all import orders and the platform test on both Goose backends"
+run = "python tools/run_tests.py unit"
+
+[tasks."test:integration"]
+description = "Check a separate package importing Aukio with its own generated platform file"
+run = "python tools/run_tests.py integration"
+
+[tasks."test:security"]
+description = "Check task-table aborts and that the platform generator rejects unknown operating systems"
+run = "python tools/run_tests.py security"

@@ -1,0 +1,32 @@
+name: Aukio toolchain
+description: Install the locked Mise tools, build the pinned Goose compiler (cached by pin and runner) and write the platform files.
+runs:
+  using: composite
+  steps:
+    # The SDL development headers are needed to build the compiler with every bundled package (tools/setup_goose.py).
+    - name: Linux packages for the Goose build
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libxext-dev libxcursor-dev libxi-dev \
+          libxfixes-dev libxrandr-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+          libdrm-dev libgbm-dev libudev-dev libdbus-1-dev libasound2-dev libpulse-dev libpipewire-0.3-dev
+    - name: MSVC environment
+      if: runner.os == 'Windows'
+      uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+    - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      with:
+        version: "2026.11.7"
+        cache: false
+        install: false
+    - name: Cache the Goose build
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .artifacts/goose-src
+          .artifacts/goose-build
+        key: goose-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('goose.pin', 'tools/setup_goose.py') }}
+    - name: Set up
+      shell: bash
+      run: mise run setup
