@@ -9,7 +9,9 @@ import sys
 import frames
 from common import ARTIFACTS, EXE, ROOT, goose_binary, run
 
-EXAMPLES = ("hello", "echo", "gameloop", "timeouts", "channels", "simulation")
+EXAMPLES = ("hello", "echo", "client", "gameloop", "timeouts", "channels", "simulation")
+# Examples that serve until stopped are built but not run here; tests/net drives the real server.
+SERVERS = ("echo",)
 OUTPUT = ARTIFACTS / "build"
 
 
@@ -21,6 +23,8 @@ def main():
         for example in EXAMPLES:
             binary = OUTPUT / mode / f"aukio-{example}{EXE}"
             run([goose, "build", *flags, f"examples/{example}/main.goose", "-o", binary])
+            if example in SERVERS:
+                continue
             done = run([binary], capture_output=True, text=True, timeout=60)
             want = (ROOT / "tests" / "expected" / f"{example}.out").read_text(encoding="utf-8")
             if done.stdout != want:

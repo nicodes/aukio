@@ -17,6 +17,7 @@ import os
 import platform
 import shutil
 import subprocess
+import time
 import sys
 import tempfile
 
@@ -29,7 +30,7 @@ TIMEOUT = 120
 # (program, arguments, expected output file, also run natively)
 UNIT = [
     ("examples/hello/main.goose", [], "hello.out"),
-    ("examples/echo/main.goose", [], "echo.out"),
+    ("examples/client/main.goose", [], "client.out"),
     ("examples/gameloop/main.goose", [], "gameloop.out"),
     ("examples/timeouts/main.goose", [], "timeouts.out"),
     ("examples/channels/main.goose", [], "channels.out"),
@@ -41,6 +42,7 @@ UNIT = [
     ("tests/unit/comb.goose", [], "unit_comb.out"),
     ("tests/unit/sync.goose", [], "unit_sync.out"),
     ("tests/unit/sim.goose", [], "unit_sim.out"),
+    ("tests/unit/net.goose", [], "unit_net.out"),
     ("tests/unit/wake.goose", [], "unit_wake.out"),
     ("tests/real/timers.goose", [], "real_timers.out"),
     ("bench/resume/main.goose", ["check"], "resume_bench.out"),
@@ -136,14 +138,14 @@ def programs():
     for directory in ("tests/unit", "tests/sim", "tests/security", "tests/real"):
         found += sorted(str(path.relative_to(ROOT)).replace(os.sep, "/") for path in (ROOT / directory).glob("*.goose"))
     # The terminal programs bind their own system libraries, so only the one for this system is checked.
-    return found + ["tests/platform/main.goose", "tests/layout/app/main.goose"] + [p for p in [terminal_program()] if (ROOT / p).exists()]
+    return found + ["tests/platform/main.goose", "tests/layout/app/main.goose", net_program()] + [p for p in [terminal_program()] if (ROOT / p).exists()]
 
 
 def check():
     """`goose check` every program (draft 36: the package entry itself is not checked, the programs that import it are)."""
     goose = goose_binary()
     # The benchmark's frames are deliberately larger than the budget, so it is type-checked but not budgeted.
-    for program in programs() + ["bench/resume/main.goose"]:
+    for program in programs() + ["bench/resume/main.goose", "bench/echo/main.goose"]:
         done = execute([goose, "check", program])
         if done.returncode != 0:
             raise AssertionError(f"{program} does not type-check\n{done.stdout}{done.stderr}")
@@ -152,6 +154,8 @@ def check():
     import frames
     frames.report(programs())
     print("ok every task frame is within its size budget")
+    frames.report_connection()
+    print("ok the runtime's memory per idle connection is within its budget")
 
 
 def aborts():
@@ -236,6 +240,66 @@ def terminal_program():
     return "tests/terminal/windows.goose" if os_name() == "windows" else "tests/terminal/unix.goose"
 
 
+def net_program():
+    """Real sockets exist on Linux and macOS; Windows has a program that checks the calls report `Err.Unsupported`."""
+    return "tests/net/windows.goose" if os_name() == "windows" else "tests/net/main.goose"
+
+
+def trace_hang(command):
+    """After a timeout, run the program again under a pseudo-terminal, which makes its output line buffered, and print how far it got."""
+    import pty
+    import select
+    import signal
+    master, slave = pty.openpty()
+    child = subprocess.Popen([str(part) for part in command], cwd=ROOT, env=goose_env(), stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+    os.close(slave)
+    seen = b""
+    end = time.time() + 45
+    while time.time() < end:
+        ready, _, _ = select.select([master], [], [], 1)
+        if ready:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            seen += chunk
+        if child.poll() is not None:
+            break
+    child.send_signal(signal.SIGKILL)
+    print("--- the program hung; its output up to the hang:\n" + seen.decode("utf-8", "replace"), flush=True)
+
+
+def network():
+    """Real TCP over loopback on both Goose backends. Lines starting with "note" are informational, so they are not compared."""
+    program = net_program()
+    want = "".join(line for line in expected_text("net_windows.out" if os_name() == "windows" else "net.out").splitlines(keepends=True))
+    goose = goose_binary()
+    stage = tempfile.mkdtemp(prefix="aukio-net-", dir=ensure_artifacts())
+
+    def compared(done):
+        done.stdout = "".join(line for line in done.stdout.splitlines(keepends=True) if not line.startswith("note"))
+        return done
+
+    try:
+        try:
+            first = execute([goose, "run", "--debug", program])
+        except subprocess.TimeoutExpired:
+            trace_hang([goose, "run", "--debug", program])
+            raise
+        check_output(f"{program} (run)", compared(first), want)
+        if NATIVE:
+            binary = os.path.join(stage, "net" + EXE)
+            built = execute([goose, "build", "--debug", program, "-o", binary])
+            if built.returncode != 0:
+                raise AssertionError(f"{program} did not build\n{built.stdout}{built.stderr}")
+            check_output(f"{program} (native)", compared(execute([binary])), want)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    print(f"ok {program}")
+
+
 def terminal():
     """A program waiting on a terminal, driven through a pseudo-terminal (Linux, macOS) or ConPTY (Windows)."""
     if os_name() not in TERMINAL_SYSTEMS:
@@ -287,7 +351,7 @@ def ensure_artifacts():
 
 
 def main(argv):
-    groups = {"unit": [unit], "security": [aborts, generator], "integration": [integration, terminal], "check": [check], "sim": [sim],
+    groups = {"unit": [unit], "security": [aborts, generator], "integration": [integration, network, terminal], "check": [check], "sim": [sim],
               "timing": [timing]}
     if len(argv) != 2 or argv[1] not in groups:
         raise SystemExit(__doc__)

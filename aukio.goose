@@ -12,6 +12,8 @@ import .src.time.wheel;
 import .src.time.interval;
 import .src.core.state;
 import .src.io.source;
+import .src.io.sock;
+import .src.sim.net;
 import .src.io.net;
 import .src.io.os;
 import .src.core.register;

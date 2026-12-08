@@ -1,0 +1,4 @@
+attempt 0 at 0 ms: Err.Refused
+attempt 1 at 100 ms: Err.Refused
+connected at 300 ms
+echoed 13 bytes

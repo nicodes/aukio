@@ -5,3 +5,5 @@ __pycache__/
 /examples/*/platform/
 /tests/*/platform/
 /tests/layout/*/platform/
+/bench/*/platform/
+/bench/reference/target/

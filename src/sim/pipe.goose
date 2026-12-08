@@ -67,28 +67,35 @@ fn detail_chunk_alloc(cap: i64) -> i32 {
     return (detail_chunks.len - 1) as i32;
 }
 
+// The index of the pipe record of source `i`.
+fn detail_pi(i: i64) -> i64 { return detail_sources[i].aux; }
+
 // Creates two connected streams whose inboxes hold `capacity` bytes each, and returns their source handles.
 fn detail_pipe_open(capacity: i64, a: u64&, b: u64&) {
     detail_require(capacity > 0, "aukio_testing::pipe: the capacity must be positive");
     let ia = detail_source_alloc(detail_SOURCE_PIPE, detail_WRITABLE);
     let ib = detail_source_alloc(detail_SOURCE_PIPE, detail_WRITABLE);
-    detail_sources[ia].peer = ib as i32;
-    detail_sources[ib].peer = ia as i32;
-    detail_sources[ia].chunk = detail_chunk_alloc(capacity);
-    detail_sources[ib].chunk = detail_chunk_alloc(capacity);
+    detail_sources[ia].connected = true;
+    detail_sources[ib].connected = true;
+    detail_pipes[detail_pi(ia)].peer = ib as i32;
+    detail_pipes[detail_pi(ib)].peer = ia as i32;
+    detail_pipes[detail_pi(ia)].chunk = detail_chunk_alloc(capacity);
+    detail_pipes[detail_pi(ib)].chunk = detail_chunk_alloc(capacity);
     a = detail_source_handle(ia);
     b = detail_source_handle(ib);
 }
 
-fn detail_pipe_cap(i: i64) -> i64 { return detail_chunks[detail_sources[i].chunk as i64].cap; }
+fn detail_pipe_cap(i: i64) -> i64 { return detail_chunks[detail_pipes[detail_pi(i)].chunk as i64].cap; }
 
 // One read attempt: `Ok` with the bytes moved (0 at end of file), `Again` when nothing can be read yet, or a failure.
 fn detail_pipe_try_read(handle: u64, out: u8[:]) -> Io {
     let i = detail_source_check(handle);
     let s .= detail_sources[i];
+    let q .= detail_pipes[s.aux as i64];
+    if !s.connected { return Io { 0, Err.Invalid }; }
     if s.ready & detail_FAILED != 0 { return Io { 0, Err.Reset }; }
     if out.len == 0 { return Io { 0, Err.Ok }; }
-    if s.len == 0 {
+    if q.len == 0 {
         if s.ready & detail_READ_CLOSED != 0 { return Io { 0, Err.Ok }; }
         detail_source_update(i, 0, detail_READABLE);
         return Io { 0, Err.Again };
@@ -99,14 +106,14 @@ fn detail_pipe_try_read(handle: u64, out: u8[:]) -> Io {
     }
     if detail_chance(detail_fault_again) { return Io { 0, Err.Again }; }
     var n = out.len;
-    if s.len < n { n = s.len; }
+    if q.len < n { n = q.len; }
     if n > 1 && detail_chance(detail_fault_short) { n = 1 + detail_rand_below(n - 1); }
-    let chunk .= detail_chunks[s.chunk as i64];
-    for k in n { out[k] = detail_sim_bytes[chunk.off + ((s.head + k) % chunk.cap)]; }
-    s.head = ((s.head + n) % chunk.cap) as i32;
-    s.len -= n as i32;
-    if s.len == 0 && s.ready & detail_READ_CLOSED == 0 { detail_source_update(i, 0, detail_READABLE); }
-    if s.peer >= 0 { detail_source_update(s.peer, detail_WRITABLE, 0); }
+    let chunk .= detail_chunks[q.chunk as i64];
+    for k in n { out[k] = detail_sim_bytes[chunk.off + ((q.head + k) % chunk.cap)]; }
+    q.head = ((q.head + n) % chunk.cap) as i32;
+    q.len -= n as i32;
+    if q.len == 0 && s.ready & detail_READ_CLOSED == 0 { detail_source_update(i, 0, detail_READABLE); }
+    if q.peer >= 0 { detail_source_update(q.peer, detail_WRITABLE, 0); }
     return Io { n, Err.Ok };
 }
 
@@ -114,10 +121,12 @@ fn detail_pipe_try_read(handle: u64, out: u8[:]) -> Io {
 fn detail_pipe_try_write(handle: u64, data: const u8[:]) -> Io {
     let i = detail_source_check(handle);
     let s .= detail_sources[i];
+    let q .= detail_pipes[s.aux as i64];
+    if !s.connected { return Io { 0, Err.Invalid }; }
     if s.ready & detail_FAILED != 0 { return Io { 0, Err.Reset }; }
-    if s.ready & detail_WRITE_CLOSED != 0 || s.peer < 0 { return Io { 0, Err.Closed }; }
+    if s.ready & detail_WRITE_CLOSED != 0 || q.peer < 0 { return Io { 0, Err.Closed }; }
     if data.len == 0 { return Io { 0, Err.Ok }; }
-    let p .= detail_sources[s.peer];
+    let p .= detail_pipes[detail_sources[q.peer].aux as i64];
     let chunk .= detail_chunks[p.chunk as i64];
     let space = chunk.cap - p.len;
     if space == 0 {
@@ -126,7 +135,7 @@ fn detail_pipe_try_write(handle: u64, data: const u8[:]) -> Io {
     }
     if detail_chance(detail_fault_reset) {
         detail_source_update(i, detail_FAILED, 0);
-        detail_source_update(s.peer, detail_FAILED, 0);
+        detail_source_update(q.peer, detail_FAILED, 0);
         return Io { 0, Err.Reset };
     }
     if detail_chance(detail_fault_again) { return Io { 0, Err.Again }; }
@@ -136,29 +145,30 @@ fn detail_pipe_try_write(handle: u64, data: const u8[:]) -> Io {
     for k in n { detail_sim_bytes[chunk.off + ((p.head + p.len + k) % chunk.cap)] = data[k]; }
     p.len += n as i32;
     if space - n == 0 { detail_source_update(i, 0, detail_WRITABLE); }
-    detail_source_update(s.peer, detail_READABLE, 0);
+    detail_source_update(q.peer, detail_READABLE, 0);
     return Io { n, Err.Ok };
 }
 
 // Closes one end: the peer reads what was sent, then sees end of file, and can no longer write.
 fn detail_pipe_close(handle: u64) {
     let i = detail_source_check(handle);
-    let peer = detail_sources[i].peer;
+    let peer = detail_pipes[detail_pi(i)].peer;
     if peer >= 0 {
-        detail_sources[peer as i64].peer = -1;
+        detail_pipes[detail_pi(peer)].peer = -1;
         detail_source_update(peer, detail_READ_CLOSED | detail_READABLE, 0);
         detail_source_update(peer, detail_WRITE_CLOSED, 0);
     }
     // Wake anything of ours that still waits, then free the slot and the inbox.
     detail_source_update(i, detail_FAILED, 0);
-    detail_chunks[detail_sources[i].chunk as i64].used = false;
+    let chunk = detail_pipes[detail_pi(i)].chunk;
+    if chunk >= 0 { detail_chunks[chunk as i64].used = false; }
     detail_source_release(i);
 }
 
 fn detail_pipe_shutdown_write(handle: u64) {
     let i = detail_source_check(handle);
     detail_sources[i].ready = detail_sources[i].ready | detail_WRITE_CLOSED;
-    let peer = detail_sources[i].peer;
+    let peer = detail_pipes[detail_pi(i)].peer;
     if peer >= 0 { detail_source_update(peer, detail_READ_CLOSED | detail_READABLE, 0); }
     detail_source_update(i, detail_WRITE_CLOSED, 0);
 }

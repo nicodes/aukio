@@ -2,7 +2,8 @@
 
 1. Every non-generic top-level `coro fn` in the package has a layout anchor in a frames.goose, and every anchor
    names a coroutine (draft 2).
-2. The product is pure Goose: no tracked file is C, C++, Objective-C or another compiled source.
+2. The product is pure Goose: no tracked file is C, C++, Objective-C or another compiled source. The one exception is
+   bench/reference, the Rust Tokio server and load generator of the echo comparison (development only, not in the package).
 3. The only tracked Markdown file is the root README.md.
 4. The public site in docs/ ships the repository's own examples and platform generator byte for byte, and the README
    carries the digest of the reviewed source it was generated from.
@@ -19,6 +20,7 @@ from common import ROOT
 PACKAGE = ("aukio.goose", "src", "sys")
 COROUTINE = re.compile(r"^coro\s+fn\s+(\w+)\s*(<)?\s*\(", re.MULTILINE)
 ANCHOR = re.compile(r"^var\s+(\w+)\s*:\s*(\w+)\[\.\.1\]\s*=\s*\[\];", re.MULTILINE)
+BENCH_REFERENCE = Path("bench/reference")
 FOREIGN_SOURCE = {".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".m", ".mm", ".rs", ".zig", ".s", ".asm"}
 
 
@@ -59,14 +61,16 @@ def tracked_files():
 def check_tree():
     problems = []
     for path in tracked_files():
-        if path.suffix.lower() in FOREIGN_SOURCE:
+        # The comparison benchmark's Tokio server and load generator are Rust, and development only (bench/reference is
+        # excluded from the package by aukio.build); nothing else may be foreign source.
+        if path.suffix.lower() in FOREIGN_SOURCE and BENCH_REFERENCE not in path.parents:
             problems.append(f"{path}: Aukio's product is pure Goose, with no {path.suffix} source")
         if path.suffix.lower() in {".md", ".markdown"} and path != Path("README.md"):
             problems.append(f"{path}: the root README.md is the only tracked Markdown file")
     return problems
 
 
-EXAMPLES = ("hello", "echo", "gameloop", "timeouts", "channels", "simulation")
+EXAMPLES = ("hello", "echo", "client", "gameloop", "timeouts", "channels", "simulation")
 README_HEADER = re.compile(
     r"\A<!-- Generated from private documentation source\. Do not edit directly\. Source SHA256: ([0-9a-f]{64}) -->\n\n"
 )

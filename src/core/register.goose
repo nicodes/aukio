@@ -10,7 +10,7 @@ import src.io.source;
 // descriptor the operating system cannot poll (a regular file), which is always ready.
 fn detail_source_bits(si: i64, reading: bool) -> u8 {
     let s .= detail_sources[si];
-    if s.kind == detail_SOURCE_PIPE { return s.ready; }
+    if detail_is_cached(s.kind) { return s.ready; }
     if s.always { return if reading { detail_READABLE } else { detail_WRITABLE }; }
     return 0;
 }
@@ -64,7 +64,7 @@ fn detail_register(token: u64, w: Waits) {
                     detail_sources[si].reader = token;
                     detail_sources[si].reader_index = n;
                     detail_heads[slot].regs.push(detail_Reg { detail_R_READER, si as u32 });
-                    if detail_sources[si].kind != detail_SOURCE_PIPE { detail_os_arm(si, true); }
+                    if detail_is_real(detail_sources[si].kind) { detail_os_arm(si, true); }
                 }
             },
             Writable r => {
@@ -79,7 +79,7 @@ fn detail_register(token: u64, w: Waits) {
                     detail_sources[si].writer = token;
                     detail_sources[si].writer_index = n;
                     detail_heads[slot].regs.push(detail_Reg { detail_R_WRITER, si as u32 });
-                    if detail_sources[si].kind != detail_SOURCE_PIPE { detail_os_arm(si, false); }
+                    if detail_is_real(detail_sources[si].kind) { detail_os_arm(si, false); }
                 }
             },
         }

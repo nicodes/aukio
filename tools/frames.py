@@ -120,6 +120,38 @@ def frame_sizes(program):
     return dict(sorted(sizes.items(), key=lambda item: -item[1]))
 
 
+# Runtime-owned bytes per idle connection, from array element sizes: the task's head (its cell header and up to nine
+# registrations) and the connection's reactor source. N-MEM-1: at most this many. The task frame and the application's own
+# state are not counted.
+CONNECTION_BUDGET = 128
+
+
+def connection_bytes(program):
+    """(head, source) sizes in bytes of the runtime's per-task and per-source records, as `program` compiles them."""
+    with tempfile.TemporaryDirectory(prefix="aukio-frames-") as scratch:
+        target = Path(scratch) / "out.c"
+        done = subprocess.run([goose_binary(), "-o", str(target), program], cwd=ROOT, env=goose_env(),
+                              capture_output=True, text=True, timeout=300)
+        if done.returncode != 0 or not target.exists():
+            raise AssertionError(f"{program} did not compile\n{done.stdout}{done.stderr}")
+        structs = parse(target.read_text(encoding="utf-8", errors="replace"))
+    cache = {}
+    found = {}
+    for name in structs:
+        for key in ("Head", "Source"):
+            if re.fullmatch(rf"aukio_detail_{key}_g\d+", name):
+                found[key] = size_of(name, structs, cache)
+    return found["Head"], found["Source"]
+
+
+def report_connection(program="examples/echo/main.goose", show=True):
+    head, source = connection_bytes(program)
+    if show:
+        print(f"runtime memory per idle connection: {head} (task head) + {source} (reactor source) = {head + source} bytes, budget {CONNECTION_BUDGET}")
+    if head + source > CONNECTION_BUDGET:
+        raise AssertionError(f"runtime memory per idle connection is {head + source} bytes, over the budget of {CONNECTION_BUDGET}")
+
+
 def report(programs, budget=BUDGET, show=True):
     worst = {}
     for program in programs:

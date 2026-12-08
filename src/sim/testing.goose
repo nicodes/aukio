@@ -6,6 +6,7 @@ import src.time.wheel;
 import src.io.source;
 import src.io.net;
 import src.sim.pipe;
+import src.sim.net;
 
 // The simulation backend and the test helpers. The backend has no operating-system calls, so it is always compiled
 // in, and a test selects it at run time with `use_sim(seed)` before `aukio::run`. Goose has no nested namespaces
@@ -13,8 +14,15 @@ import src.sim.pipe;
 // mechanical.
 
 // Fault injection rates, in thousandths per operation. `again` makes a read or write report that nothing can move yet
-// (a spurious EAGAIN), `short_io` makes it move fewer bytes than it could, and `reset` fails the stream.
-struct Faults { again: i64 = 0, short_io: i64 = 0, reset: i64 = 0 }
+// (a spurious EAGAIN), `short_io` makes it move fewer bytes than it could, and `reset` fails the stream. The rest are
+// for listeners and connects: `no_files` makes an accept fail with `Err.TooManyFiles` (the connection stays queued),
+// `aborted` drops a queued connection as if the peer gave up before accept, `refused` and `timed_out` fail a connect
+// with `Err.Refused` and `Err.TimedOut`, and `connect_delay_ms` makes every connect take a random time up to that many
+// milliseconds of virtual time.
+struct Faults {
+    again:    i64 = 0, short_io: i64 = 0, reset: i64 = 0,
+    no_files: i64 = 0, aborted: i64 = 0, refused: i64 = 0, timed_out: i64 = 0, connect_delay_ms: i64 = 0,
+}
 
 // Two connected in-memory streams.
 struct Pair { a: aukio::TcpStream, b: aukio::TcpStream }
@@ -29,6 +37,7 @@ fn use_sim(seed: i64) {
     aukio::detail_state_reset();
     aukio::detail_source_reset();
     aukio::detail_sim_reset();
+    aukio::detail_sim_net_reset();
     aukio::detail_now_ns = 0;
     aukio::detail_budget_limit = 128;
     aukio::detail_budget = 128;
@@ -42,6 +51,7 @@ fn use_os() {
     aukio::detail_state_reset();
     aukio::detail_source_reset();
     aukio::detail_sim_reset();
+    aukio::detail_sim_net_reset();
     aukio::detail_os_reset();
     aukio::detail_now_ns = 0;
     aukio::detail_budget_limit = 128;
@@ -60,6 +70,18 @@ fn faults(seed: i64, rates: Faults) {
     aukio::detail_fault_again = rates.again;
     aukio::detail_fault_short = rates.short_io;
     aukio::detail_fault_reset = rates.reset;
+    aukio::detail_fault_accept = rates.no_files;
+    aukio::detail_fault_abort = rates.aborted;
+    aukio::detail_fault_refuse = rates.refused;
+    aukio::detail_fault_timeout = rates.timed_out;
+    aukio::detail_fault_delay = rates.connect_delay_ms;
+}
+
+// Sets how many bytes each direction of a connection made by `aukio_connect` holds (the default is 16384). A small
+// capacity makes writers wait for readers, as a full socket buffer does.
+fn stream_capacity(bytes: i64) {
+    aukio::detail_require(bytes > 0, "aukio_testing::stream_capacity: the capacity must be positive");
+    aukio::detail_sim_capacity = bytes;
 }
 
 // Moves the virtual clock forward by `ns` and fires the timers that come due. Tasks they wake run on the next turn.

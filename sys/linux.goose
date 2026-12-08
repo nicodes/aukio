@@ -16,7 +16,7 @@ extern "aukio_libc" {
     fn epoll_create1(flags: i32) -> i32;
     fn epoll_ctl(ep: i32, op: i32, fd: i32, ev: u8[16]&) -> i32;
     fn epoll_ctl_null(ep: i32, op: i32, fd: i32, ev: u64) -> i32 = "epoll_ctl";
-    fn epoll_wait(ep: i32, buf: u8[1024]&, maxev: i32, timeout: i32) -> i32;
+    fn epoll_wait(ep: i32, buf: u8[4096]&, maxev: i32, timeout: i32) -> i32;
     fn timerfd_create(clock: i32, flags: i32) -> i32;
     fn timerfd_settime(fd: i32, flags: i32, new_value: Itimerspec&, old: u64) -> i32;
     fn signalfd(fd: i32, mask: u8[128]&, flags: i32) -> i32;
@@ -28,6 +28,18 @@ extern "aukio_libc" {
     fn clock_gettime(id: i32, ts: i64[2]&) -> i32;
     fn __errno_location() -> u64;
     fn peek_i32(dst: i32&, src: u64, n: u64) -> u64 = "memcpy";
+    fn socket(domain: i32, ty: i32, proto: i32) -> i32;
+    fn bind(fd: i32, addr: u8[32]&, len: i32) -> i32;
+    fn listen(fd: i32, backlog: i32) -> i32;
+    fn accept4(fd: i32, addr: u8[32]&, len: i32&, flags: i32) -> i32;
+    fn connect(fd: i32, addr: u8[32]&, len: i32) -> i32;
+    fn recv(fd: i32, buf: u8&, n: u64, flags: i32) -> i64;
+    fn send(fd: i32, buf: const u8&, n: u64, flags: i32) -> i64;
+    fn shutdown(fd: i32, how: i32) -> i32;
+    fn setsockopt(fd: i32, level: i32, name: i32, val: i32&, len: i32) -> i32;
+    fn getsockopt(fd: i32, level: i32, name: i32, val: i32&, len: i32&) -> i32;
+    fn getsockname(fd: i32, addr: u8[32]&, len: i32&) -> i32;
+    fn getpeername(fd: i32, addr: u8[32]&, len: i32&) -> i32;
 }
 
 let EPOLLIN:      u32 = 1;
@@ -36,6 +48,7 @@ let EPOLLERR:     u32 = 8;
 let EPOLLHUP:     u32 = 16;
 let EPOLLRDHUP:   u32 = 8192;
 let EPOLLONESHOT: u32 = 1073741824;
+let EPOLLET:      u32 = 2147483648;
 
 var ep:        i32 = -1;
 var timer_fd:  i32 = -1;
@@ -50,7 +63,7 @@ var wanted: u64 = 0;
 // Signals whose wait ended but that stay blocked until the next wait, so one that arrives while a task is between two
 // waits stays pending for the next instead of being lost to the default action.
 var released:   u64      = 0;
-var events_buf: u8[1024] = [0; 1024];
+var events_buf: u8[4096] = [0; 4096];
 var info_buf:   u8[128]  = [0; 128];
 var mask_buf:   u8[128]  = [0; 128];
 var original:   u64      = 0;
@@ -63,8 +76,8 @@ fn errno() -> i32 {
 
 fn put32(b: u8[16]&, off: i64, v: u32) { for i in 4 { b[off + i] = ((v >> (8 * i)) & 255) as! u8; } }
 fn put64(b: u8[16]&, off: i64, v: u64) { for i in 8 { b[off + i] = ((v >> (8 * i)) & 255) as! u8; } }
-fn get32(b: u8[1024]&, off: i64) -> u32 { var v: u32 = 0; for i in 4 { v = v | ((b[off + i] as u32) << (8 * i)); } return v; }
-fn get64(b: u8[1024]&, off: i64) -> u64 { var v: u64 = 0; for i in 8 { v = v | ((b[off + i] as u64) << (8 * i)); } return v; }
+fn get32(b: u8[4096]&, off: i64) -> u32 { var v: u32 = 0; for i in 4 { v = v | ((b[off + i] as u32) << (8 * i)); } return v; }
+fn get64(b: u8[4096]&, off: i64) -> u64 { var v: u64 = 0; for i in 8 { v = v | ((b[off + i] as u64) << (8 * i)); } return v; }
 
 fn ctl(op: i32, fd: i32, events: u32, data: u64) -> i32 {
     var ev: u8[16] = [0; 16];
@@ -224,7 +237,7 @@ fn wait(until: i64) {
     } else {
         arm_timer(until);
     }
-    let n = epoll_wait(ep, events_buf, 64, timeout);
+    let n = epoll_wait(ep, events_buf, 256, timeout);
     if n <= 0 { return; }
     for k in n {
         let ev = get32(events_buf, k * record);
@@ -257,4 +270,193 @@ fn drain_signals() {
         let signo = low | (high << 8);
         aukio::detail_os_signal(signo);
     }
+}
+
+// ---- sockets ----
+//
+// The socket calls return what they found as one number: zero or more for success (a descriptor or a byte count),
+// -1 when the call would block or is in progress, and -(1000 + errno) for an error. `EINTR` is retried here.
+
+let AGAIN: i64 = -1;
+
+fn failure(e: i32) -> i64 { return -1000 - (e as i64); }
+
+// True for the errno values that mean "not yet": the call would block, or a connect is under way.
+fn pending(e: i32) -> bool { return e == 11 || e == 115; }
+
+// The error a failed call reports, by errno.
+fn err_of(e: i32) -> aukio::Err {
+    if e == 104 || e == 103 { return aukio::Err.Reset; }
+    if e == 32 || e == 107 { return aukio::Err.Closed; }
+    if e == 111 { return aukio::Err.Refused; }
+    if e == 110 { return aukio::Err.TimedOut; }
+    if e == 98 { return aukio::Err.AddrInUse; }
+    if e == 99 { return aukio::Err.AddrNotAvailable; }
+    if e == 13 || e == 1 { return aukio::Err.PermissionDenied; }
+    if e == 24 || e == 23 || e == 105 || e == 12 { return aukio::Err.TooManyFiles; }
+    if e == 22 { return aukio::Err.Invalid; }
+    return aukio::Err.Os { e };
+}
+
+// True for the errno values `accept` reports about the one connection that failed, not about the listener: the next
+// call may succeed, so the caller tries again.
+fn accept_retry(e: i32) -> bool {
+    return e == 103 || e == 71 || e == 100 || e == 64 || e == 92 || e == 112 || e == 113 || e == 95 || e == 101;
+}
+
+// Writes the address into `buf` as a `sockaddr_in` or `sockaddr_in6` and returns its length.
+fn fill_addr(buf: u8[32]&, v6: bool, ip: u8[16]&, port: i64) -> i32 {
+    for i in 32 { buf[i] = 0; }
+    buf[2] = ((port >> 8) & 255) as! u8;
+    buf[3] = (port & 255) as! u8;
+    if !v6 {
+        buf[0] = 2;
+        for i in 4 { buf[4 + i] = ip[i]; }
+        return 16;
+    }
+    buf[0] = 10;
+    for i in 16 { buf[8 + i] = ip[i]; }
+    return 28;
+}
+
+// Reads a `sockaddr_in` or `sockaddr_in6` back.
+fn read_addr(buf: u8[32]&, ip: u8[16]&, port: i64&, v6: bool&) {
+    for i in 16 { ip[i] = 0; }
+    port = ((buf[2] as i64) << 8) | buf[3];
+    v6 = buf[0] == 10;
+    if v6 {
+        for i in 16 { ip[i] = buf[8 + i]; }
+    } else {
+        for i in 4 { ip[i] = buf[4 + i]; }
+    }
+}
+
+var addr_buf: u8[32] = [0; 32];
+var addr_len: i32    = 0;
+var opt_val:  i32    = 0;
+var opt_len:  i32    = 0;
+
+fn set_opt(fd: i32, level: i32, name: i32, value: i32) -> i32 {
+    opt_val = value;
+    return setsockopt(fd, level, name, opt_val, 4);
+}
+
+// A new nonblocking, close-on-exec TCP socket.
+fn sock_open(v6: bool) -> i64 {
+    var family: i32 = 2;
+    if v6 { family = 10; }
+    let fd = socket(family, 1 | 2048 | 524288, 0);
+    if fd < 0 { return failure(errno()); }
+    return fd;
+}
+
+// Prepares a fresh socket as a listener: address reuse (Unix only), `IPV6_V6ONLY` set explicitly, an optional
+// `SO_REUSEPORT`, then bind and listen. Zero, or the failure.
+fn sock_listen(fd: i64, v6: bool, ip: u8[16]&, port: i64, backlog: i64, reuse_port: bool) -> i64 {
+    let f = fd as i32;
+    set_opt(f, 1, 2, 1);
+    if reuse_port { set_opt(f, 1, 15, 1); }
+    if v6 { set_opt(f, 41, 26, 1); }
+    let len = fill_addr(addr_buf, v6, ip, port);
+    if bind(f, addr_buf, len) < 0 { return failure(errno()); }
+    if listen(f, backlog as i32) < 0 { return failure(errno()); }
+    return 0;
+}
+
+// Starts a connection: zero when it completed at once, -1 while it is in progress, or the failure.
+fn sock_connect(fd: i64, v6: bool, ip: u8[16]&, port: i64) -> i64 {
+    let len = fill_addr(addr_buf, v6, ip, port);
+    loop {
+        if connect(fd as i32, addr_buf, len) == 0 { return 0; }
+        let e = errno();
+        if e == 4 { continue; }
+        if pending(e) { return AGAIN; }
+        return failure(e);
+    }
+}
+
+// Tells the reactor about the socket: reports are edge triggered and cover reading, writing, a peer's shutdown and
+// errors. Zero, or the failure.
+fn sock_register(fd: i64, handle: u64) -> i64 {
+    if ctl(1, fd as i32, EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET, handle) == 0 { return 0; }
+    return failure(errno());
+}
+
+// Takes the socket out of the reactor: its epoll item belongs to the open file, so it would outlive a closed
+// descriptor that was duplicated elsewhere.
+fn sock_unregister(fd: i64) {
+    epoll_ctl_null(ep, 2, fd as i32, 0);
+}
+
+// Accepts one connection as a nonblocking, close-on-exec descriptor, and returns it, -1 when none is waiting, or the
+// failure.
+fn sock_accept(fd: i64, ip: u8[16]&, port: i64&, v6: bool&) -> i64 {
+    loop {
+        addr_len = 32;
+        let r = accept4(fd as i32, addr_buf, addr_len, 2048 | 524288);
+        if r >= 0 {
+            read_addr(addr_buf, ip, port, v6);
+            return r;
+        }
+        let e = errno();
+        if e == 4 { continue; }
+        if pending(e) { return AGAIN; }
+        return failure(e);
+    }
+}
+
+// Reads up to `n` bytes: the count (0 at end of file), -1 when nothing can be read yet, or the failure.
+fn sock_recv(fd: i64, buf: u8&, n: i64) -> i64 {
+    loop {
+        let r = recv(fd as i32, buf, n as u64, 0);
+        if r >= 0 { return r; }
+        let e = errno();
+        if e == 4 { continue; }
+        if pending(e) { return AGAIN; }
+        return failure(e);
+    }
+}
+
+// Writes up to `n` bytes without raising SIGPIPE: the count, -1 when the buffer is full, or the failure.
+fn sock_send(fd: i64, buf: const u8&, n: i64) -> i64 {
+    loop {
+        let r = send(fd as i32, buf, n as u64, 16384);
+        if r >= 0 { return r; }
+        let e = errno();
+        if e == 4 { continue; }
+        if pending(e) { return AGAIN; }
+        return failure(e);
+    }
+}
+
+// Shuts down the writing half: the peer reads what was sent, then end of file.
+fn sock_shutdown_write(fd: i64) { shutdown(fd as i32, 1); }
+
+// Closes the descriptor. `close` is never retried on `EINTR`.
+fn sock_close(fd: i64) { close(fd as i32); }
+
+// The error a connection attempt left on the socket, or 0.
+fn sock_so_error(fd: i64) -> i32 {
+    opt_val = 0;
+    opt_len = 4;
+    if getsockopt(fd as i32, 1, 4, opt_val, opt_len) < 0 { return errno(); }
+    return opt_val;
+}
+
+// Turns Nagle's algorithm off or on. Zero, or the failure.
+fn sock_nodelay(fd: i64, on: bool) -> i64 {
+    var v: i32 = 0;
+    if on { v = 1; }
+    if set_opt(fd as i32, 6, 1, v) < 0 { return failure(errno()); }
+    return 0;
+}
+
+// The local or the peer address of the socket. Zero, or the failure.
+fn sock_name(fd: i64, peer: bool, ip: u8[16]&, port: i64&, v6: bool&) -> i64 {
+    addr_len = 32;
+    var r = 0;
+    if peer { r = getpeername(fd as i32, addr_buf, addr_len); } else { r = getsockname(fd as i32, addr_buf, addr_len); }
+    if r < 0 { return failure(errno()); }
+    read_addr(addr_buf, ip, port, v6);
+    return 0;
 }

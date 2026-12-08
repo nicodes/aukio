@@ -1,0 +1,33 @@
+== five clients and an acceptor, a 16-byte buffer each way
+acceptor took 5, 5 clients got the echo, 0 failed, the server echoed 145 bytes, backed off 0 times
+the runtime holds 0
+== descriptor exhaustion makes the acceptor back off
+acceptor took 5, 5 clients got the echo, 0 failed, the server echoed 145 bytes, backed off 10 times
+the runtime holds 0
+== delayed connects, short and spurious reads, the same seed twice, then another
+acceptor took 6, 6 clients got the echo, 0 failed, the server echoed 174 bytes, backed off 0 times
+the runtime holds 0
+acceptor took 6, 6 clients got the echo, 0 failed, the server echoed 174 bytes, backed off 0 times
+the runtime holds 0
+acceptor took 6, 6 clients got the echo, 0 failed, the server echoed 174 bytes, backed off 0 times
+the runtime holds 0
+same seed same trace: true; different seed different trace: true
+== connections dropped before accept
+acceptor finished: true, took 3
+after shutdown: live 0, the runtime holds 0
+== refused, address in use, and a closed listener
+second listen on the same port: Err.AddrInUse
+connect to nothing: Err.Refused, connect to the listener: Err.Ok
+cancelled accept: Err.Cancelled
+listener handle after close 0, connections still queued: dropped with the listener, the runtime holds 0
+== a connect that takes too long is stopped by its deadline
+connected: Err.Ok
+deadline 1 ms finished: false, deadline 2000 ms finished: true
+the runtime holds 0
+== refused and timed-out connects by fault
+refused by fault: Err.Refused
+timed out by fault: Err.TimedOut
+the runtime holds 0
+== addresses
+Err.Ok 10.0.0.7 5432
+2 Err.Ok Err.Invalid
