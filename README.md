@@ -1,10 +1,10 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 5612f73800c9c3b528087fba66836afb7bb717debc0a21a3915229c17ae42d2f -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 902b799a4589b289332895b64620f066fd67ce9eb4998471e96d3431c1eb960c -->
 
 # Aukio
 
 Aukio is an async runtime for Goose. Tasks are Goose coroutines that wait with ordinary calls, such as `aukio_sleep(100)`. A task table that the application declares holds the coroutine frames, and `aukio::run` drives them.
 
-Aukio is early. Today it runs on a simulated operating system: a scheduler and task table, cancellation with a grace period, a hierarchical timer wheel, select and join, channels and sync primitives, and a deterministic backend with in-memory streams and fault injection (`aukio_testing::use_sim(seed)`), so the same seed repeats a run exactly. Real sockets and operating-system waiting are not there yet, and the API will change.
+Aukio is early. It waits on the real operating system on Linux, macOS and Windows: timers with exact deadlines (the timer wheel sits on an epoll or kqueue wait, or on a high-resolution timer on Windows), terminal input readiness, window resizes and signals, in `aukio::run` for servers and in `aukio::wait_until`, which paces an application's own loop by absolute deadlines and returns early on input. A 60 Hz loop keeps its frame interval within 1 ms at the 99th percentile on Linux and Windows in CI. Beside that sit a scheduler and task table, cancellation with a grace period, select and join, channels and sync primitives, and a deterministic backend with in-memory streams and fault injection (`aukio_testing::use_sim(seed)`), so the same seed repeats a run exactly. Sockets are not there yet, and the API will change.
 
 [Documentation](https://nicodes.github.io/aukio/)
 
@@ -38,15 +38,15 @@ results 3 2
 
 ## Use it in a program
 
-Import Aukio by commit from your own project (there is no release yet), generate the file that selects the operating-system backend, and import it before your tasks.
+Import Aukio by tag from your own project, generate the file that selects the operating-system backend, and import it before your tasks.
 
 ```goose
-import aukio from "github.com/nicodes/aukio@COMMIT";
+import aukio from "github.com/nicodes/aukio@v0.1.0";
 import platform.aukio;
 import tasks;
 ```
 
-Replace `COMMIT` with a commit of `nicodes/aukio`, and compile with the Goose commit in `goose.pin`. Generate the platform file from a checkout of that commit, naming your operating system (`linux`, `macos` or `windows`); the generator writes `platform/aukio.goose` in the directory you give it, next to your main file.
+Compile with the Goose commit in `goose.pin` (the release notes name it). Generate the platform file from a checkout of the same tag, naming your operating system (`linux`, `macos` or `windows`); the generator writes `platform/aukio.goose` in the directory you give it, next to your main file.
 
 ```sh
 goose run tools/gen_platform.goose -- /path/to/your/program linux
@@ -77,3 +77,5 @@ Spawn tasks with `aukio::spawn(tasks, greet { "ada", 3 })`, drive them with `auk
 | `mise run setup` | Installs the locked tools, builds the pinned Goose compiler and writes the platform files. |
 | `mise run build` | Builds every example natively, in release and debug, and checks what it prints. |
 | `mise run test` | Runs `test:lint`, `test:unit`, `test:integration` and `test:security`. |
+| `mise run test:timing` | The 60 Hz pacing test on the real clock (needs a C compiler; CI runs it on every system). |
+| `mise run bench` | Prints what one resume costs against frame size and combinator nesting (needs a C compiler). |
