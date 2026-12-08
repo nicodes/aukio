@@ -62,7 +62,9 @@ fn detail_chunk_alloc(cap: i64) -> i32 {
         }
     }
     let off = detail_sim_bytes.len;
-    detail_sim_bytes.resize(off + cap, 0);
+    // push, not resize: a frame in the application's task table may hold a slice of this array, and Goose only allows growth
+    // by push while one might (§5.1)
+    for i in cap { detail_sim_bytes.push(0); }
     detail_chunks.push(detail_Chunk { off, cap, true });
     return (detail_chunks.len - 1) as i32;
 }
