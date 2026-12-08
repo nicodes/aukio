@@ -35,21 +35,24 @@ coro fn resizes() -> i64 yield aukio::Waits resume aukio::Event {
     }
 }
 
-// Waits for the interrupt signal and for the user signal 1 (10), which the harness blocked before starting this
-// program, and reports the mask around each wait.
+// The number of the user signal 1: 10 on Linux, 30 on macOS. The harness passes it as the first argument.
+var usr1: i32 = 10;
+
+// Waits for the interrupt signal, reporting the mask around each wait. The user signal 1 is the one the harness
+// blocked before starting this program.
 coro fn signals() -> i64 yield aukio::Waits resume aukio::Event {
     var n = 0;
     loop {
         let e = aukio_signal(2);
         if e != aukio::Err.Ok { print("signals stopped ", e); return n; }
         n += 1;
-        print("interrupt ", n, " blocked now ", blocked(2), " user1 blocked ", blocked(10));
+        print("interrupt ", n, " blocked now ", blocked(2), " user1 blocked ", blocked(usr1));
     }
 }
 
 coro fn user1() -> i64 yield aukio::Waits resume aukio::Event {
-    let e = aukio_signal(10);
-    print("user1 ", e, " still blocked ", blocked(10));
+    let e = aukio_signal(usr1);
+    print("user1 ", e, " still blocked ", blocked(usr1));
     return 1;
 }
 
@@ -78,9 +81,12 @@ fn blocked(signo: i32) -> bool {
 }
 
 fn main() {
+    let values = args();
+    if values.len > 1 && values[1] == "30" { usr1 = 30; }
     let original = aukio::original_signal_mask();
-    print("original mask: interrupt ", (original.bytes[0] >> 1) & 1, " user1 ", (original.bytes[1] >> 1) & 1);
-    print("blocked at start: interrupt ", blocked(2), " user1 ", blocked(10));
+    let bit = (usr1 - 1) as i64;
+    print("original mask: interrupt ", (original.bytes[0] >> 1) & 1, " user1 ", (original.bytes[bit / 8] >> (bit % 8)) & 1);
+    print("blocked at start: interrupt ", blocked(2), " user1 ", blocked(usr1));
     let src = aukio::watch_fd(0);
     let k = aukio::spawn(tasks, keys { src });
     let r = aukio::spawn(tasks, resizes {});
@@ -95,7 +101,7 @@ fn main() {
     aukio::cancel(tasks, s, 0);
     aukio::poll_once(tasks, 0);
     print("resizes ", aukio::take_result(tasks.resizes, r), " interrupts ", aukio::take_result(tasks.signals, s));
-    print("blocked at end: interrupt ", blocked(2), " user1 ", blocked(10));
+    print("blocked at end: interrupt ", blocked(2), " user1 ", blocked(usr1));
     aukio::unwatch(src);
     print("bye");
 }

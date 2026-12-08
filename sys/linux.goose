@@ -184,6 +184,10 @@ fn signal_end(signo: i32) {
 // The window-size signal reports a resize.
 fn resize_signal() -> i32 { return 28; }
 
+// Nothing to prepare for a resize wait: the signal does the work.
+fn resize_begin() {}
+fn resize_end() {}
+
 // ---- waiting ----
 
 // Arms the timerfd for the absolute clock reading `until`, or disarms it for 0, unless it is armed that way already.
@@ -234,7 +238,9 @@ fn drain_signals() {
     loop {
         let r = read(signal_fd, info_buf, 128);
         if r < 128 { return; }
-        let signo = info_buf[0] | (info_buf[1] << 8);
+        let low = info_buf[0] as i32;
+        let high = info_buf[1] as i32;
+        let signo = low | (high << 8);
         aukio::detail_os_signal(signo);
     }
 }

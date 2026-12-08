@@ -91,9 +91,9 @@ def main(argv):
         binary = ROOT / ".artifacts" / "terminal-unix"
         binary.parent.mkdir(exist_ok=True)
         subprocess.run([goose, "build", "--debug", program, "-o", str(binary)], cwd=ROOT, env=goose_env(), check=True)
-        command = [str(binary)]
+        command = [str(binary), str(int(signal.SIGUSR1))]
     else:
-        command = [goose, "run", "--debug", program]
+        command = [goose, "run", "--debug", program, "--", str(int(signal.SIGUSR1))]
     term = Terminal(command)
     term.expect("original mask: interrupt 0 user1 1")
     term.expect("blocked at start: interrupt false user1 true")

@@ -225,8 +225,8 @@ def integration():
             consume(fetched, f'import aukio from "github.com/nicodes/aukio@{ref}";', f"git consumer at {ref[:8]}")
 
 
-# The systems whose backend waits on descriptors, signals and the console (the others wait on timers only so far).
-REACTOR_SYSTEMS = {"linux"}
+# The systems whose terminal waits are tested through a pseudo-terminal or ConPTY so far.
+TERMINAL_SYSTEMS = {"linux", "macos"}
 
 
 def terminal_program():
@@ -235,8 +235,8 @@ def terminal_program():
 
 def terminal():
     """A program waiting on a terminal, driven through a pseudo-terminal (Linux, macOS) or ConPTY (Windows)."""
-    if os_name() not in REACTOR_SYSTEMS:
-        print(f"skipped: the {os_name()} backend does not wait on terminals yet")
+    if os_name() not in TERMINAL_SYSTEMS:
+        print(f"skipped: the {os_name()} terminal test is not written yet")
         return
     if os_name() == "windows":
         scripts = ["tests/terminal/conpty_test.py"]
@@ -254,9 +254,6 @@ def terminal():
 def timing():
     """The 60 Hz pacing test. It gates on Linux and Windows and only reports on macOS, whose virtual machines are too
     noisy to judge (a real-Mac check is separate)."""
-    if os_name() not in REACTOR_SYSTEMS:
-        print(f"skipped: the {os_name()} backend does not have its precise timers yet")
-        return
     goose = goose_binary()
     program = "tests/real/jitter.goose"
     mode = "report" if os_name() == "macos" else "gate"

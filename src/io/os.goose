@@ -71,6 +71,7 @@ fn watch_fd(fd: i32) -> Source {
         detail_sources[i].always = true;
     } else if r != 0 {
         detail_source_release(i);
+        detail_require(r != 3, "aukio::watch_fd: descriptors are for Linux and macOS; on Windows wait for the console with watch_console");
         detail_require(false, "aukio::watch_fd: the descriptor cannot be watched (on macOS it must be the terminal's own descriptor, such as stdin, never one opened from /dev/tty; the same descriptor cannot be watched twice)");
     }
     return Source { handle };
@@ -140,6 +141,7 @@ fn detail_os_arm(si: i64, reader: bool) {
         detail_waiting_console += 1;
     } else if s.kind == detail_SOURCE_RESIZE {
         detail_waiting_resize += 1;
+        aukio_sys::resize_begin();
     }
 }
 
@@ -153,6 +155,7 @@ fn detail_os_disarm(si: i64, reader: bool) {
         detail_waiting_console -= 1;
     } else if s.kind == detail_SOURCE_RESIZE {
         detail_waiting_resize -= 1;
+        aukio_sys::resize_end();
     }
 }
 
