@@ -17,6 +17,9 @@ extern "kernel32" {
     fn QueryPerformanceCounter(v: i64&) -> i32;
     fn QueryPerformanceFrequency(v: i64&) -> i32;
     fn Sleep(ms: u32);
+    fn CreateWaitableTimerExW(attrs: u64, name: u64, flags: u32, access: u32) -> u64;
+    fn SetWaitableTimer(h: u64, due: i64&, period: i32, completion: u64, arg: u64, resume: i32) -> i32;
+    fn WaitForMultipleObjects3(n: u32, hs: u64[3]&, all: i32, ms: u32) -> u32 = "WaitForMultipleObjects";
 }
 extern "winmm" {
     fn timeBeginPeriod(ms: u32) -> u32;
@@ -296,7 +299,7 @@ fn main() {
     print("J peer close wake after ", ms_since(tj), " ms");
     check("2b FD_CLOSE wakes and recv returns 0", closed);
 
-    // K: 60 Hz loop with the two-handle wait + timeBeginPeriod
+    // K: 60 Hz loop with the two-handle wait + ms timeout + timeBeginPeriod
     timeBeginPeriod(1);
     let period: i64 = 16666667;
     var ts: i64[>..] = [];
@@ -315,9 +318,36 @@ fn main() {
         }
         ts.push(now_ns());
     }
+    print("K 60 Hz loop wakes (stragglers): ", wakes);
+    st_jitter("windows 60 Hz = WaitForMultipleObjects([console, net_ev], ms) + timeBeginPeriod(1), under ConPTY", ts, period, 1000000);
+
+    // L: console + net event + one-shot HR waitable timer, three handles, WSAPoll(0) each turn
+    let tm = CreateWaitableTimerExW(0, 0, 2, 0x1F0003);
+    var hs: u64[3] = [g_h, g_ev, tm];
+    var ts2: i64[>..] = [];
+    var next2 = now_ns();
+    ts2.push(next2);
+    var cw = 0; var nw = 0; var tw = 0;
+    for k in 600 {
+        next2 += period;
+        var d = next2 - now_ns();
+        if d > 0 {
+            var due: i64 = 0 - d / 100;
+            SetWaitableTimer(tm, due, 0, 0, 0, 0);
+            var done = false;
+            while !done {
+                poll_mask(L, C, S2);
+                let r = WaitForMultipleObjects3(3, hs, 0, 1000);
+                if r == 0 { cw += 1; drain_console(); }
+                else if r == 1 { nw += 1; }
+                else { tw += 1; done = true; }
+            }
+        }
+        ts2.push(now_ns());
+    }
     timeEndPeriod(1);
-    print("K 60 Hz loop wakes (FD_WRITE/other stragglers allowed up to a few): ", wakes);
-    st_jitter("windows 60 Hz loop = WaitForMultipleObjects([console, net_ev], ms) + timeBeginPeriod(1)", ts, period, 1000000);
+    print("L 60 Hz loop wakes: console ", cw, " net ", nw, " timer ", tw);
+    st_jitter("windows 60 Hz = WaitForMultipleObjects([console, net_ev, HR waitable timer]) + WSAPoll(0), under ConPTY", ts2, period, 1000000);
     closesocket(cl); closesocket(S2); closesocket(C); closesocket(L);
     print("net failures: ", g_fail);
     print("MARK DONE");

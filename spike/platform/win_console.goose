@@ -11,6 +11,9 @@ extern "kernel32" {
     fn QueryPerformanceCounter(v: i64&) -> i32;
     fn QueryPerformanceFrequency(v: i64&) -> i32;
     fn GetLastError() -> u32;
+    fn CreateWaitableTimerExW(attrs: u64, name: u64, flags: u32, access: u32) -> u64;
+    fn SetWaitableTimer(h: u64, due: i64&, period: i32, completion: u64, arg: u64, resume: i32) -> i32;
+    fn WaitForMultipleObjects(n: u32, hs: u64[2]&, all: i32, ms: u32) -> u32;
 }
 extern "winmm" {
     fn timeBeginPeriod(ms: u32) -> u32;
@@ -168,7 +171,7 @@ fn main() {
     reset_counts();
     print("MARK focus_done");
 
-    // Phase 6: 60 Hz loop waiting on the console handle with timeBeginPeriod(1)
+    // Phase 6a: 60 Hz loop waiting on the console handle with a millisecond timeout and timeBeginPeriod(1)
     timeBeginPeriod(1);
     let period: i64 = 16666667;
     var ts: i64[>..] = [];
@@ -186,9 +189,36 @@ fn main() {
         }
         ts.push(now_ns());
     }
+    print("60 Hz loop (ms timeout) console wakes (should be 0): ", wakes);
+    st_jitter("windows 60 Hz = WaitForSingleObject(console, ms) + timeBeginPeriod(1), under ConPTY", ts, period, 1000000);
+
+    // Phase 6b: console handle + one-shot high-resolution waitable timer in one WaitForMultipleObjects
+    let tm = CreateWaitableTimerExW(0, 0, 2, 0x1F0003);
+    print("high-resolution timer handle=", tm);
+    var ts2: i64[>..] = [];
+    var next2 = now_ns();
+    ts2.push(next2);
+    var wakes2 = 0; var timer_wakes = 0;
+    var hs: u64[2] = [h, tm];
+    for k in 600 {
+        next2 += period;
+        var d = next2 - now_ns();
+        if d > 0 {
+            var due: i64 = 0 - d / 100;
+            SetWaitableTimer(tm, due, 0, 0, 0, 0);
+            var done = false;
+            while !done {
+                let r = WaitForMultipleObjects(2, hs, 0, 1000);
+                if r == 0 { wakes2 += 1; drain(h); }
+                else if r == 1 { timer_wakes += 1; done = true; }
+                else { done = true; }
+            }
+        }
+        ts2.push(now_ns());
+    }
     timeEndPeriod(1);
-    print("60 Hz loop console wakes (should be 0): ", wakes);
-    st_jitter("windows 60 Hz loop = WaitForSingleObject(console, ms) + timeBeginPeriod(1), under ConPTY", ts, period, 1000000);
+    print("60 Hz loop (HR timer in wait set): console wakes ", wakes2, " timer wakes ", timer_wakes);
+    st_jitter("windows 60 Hz = WaitForMultipleObjects([console, HR waitable timer]) under ConPTY (timeBeginPeriod active)", ts2, period, 1000000);
     print("console failures: ", g_fail);
     print("MARK DONE");
 }

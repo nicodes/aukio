@@ -122,8 +122,41 @@ fn q2c() {
         ts2.push(now_ns());
         if n > 0 && evs.data > 1 { missed += evs.data - 1; }
     }
-    st_jitter("macos EVFILT_TIMER periodic", ts2, period, 1000000);
+    st_jitter("macos EVFILT_TIMER periodic NOTE_NSECONDS", ts2, period, 1000000);
     print("EVFILT_TIMER missed expirations: ", missed);
+    var del = Kev { ident: 1, filter: -7, flags: 2, fflags: 0, data: 0, udata: 0 };
+    kevent_reg(kq, del, 1, 0, 0, 0);
+    // (3) EVFILT_TIMER with NOTE_CRITICAL (no coalescing) | NOTE_NSECONDS
+    var tm3 = Kev { ident: 2, filter: -7, flags: 5, fflags: 36, data: period, udata: 0 };
+    kevent_reg(kq, tm3, 1, 0, 0, 0);
+    var ts3: i64[>..] = [];
+    ts3.push(now_ns());
+    var missed3: i64 = 0;
+    for k in frames {
+        var t = Timespec { sec: 1, nsec: 0 };
+        let n = kevent_wait(kq, 0, 0, evs, 1, t);
+        ts3.push(now_ns());
+        if n > 0 && evs.data > 1 { missed3 += evs.data - 1; }
+    }
+    st_jitter("macos EVFILT_TIMER NOTE_NSECONDS|NOTE_CRITICAL", ts3, period, 1000000);
+    print("EVFILT_TIMER critical missed expirations: ", missed3);
+    var del2 = Kev { ident: 2, filter: -7, flags: 2, fflags: 0, data: 0, udata: 0 };
+    kevent_reg(kq, del2, 1, 0, 0, 0);
+    // (4) hybrid: kevent timeout until 1.5 ms before the deadline, then spin on the clock
+    var ts4: i64[>..] = [];
+    var next4 = now_ns();
+    ts4.push(next4);
+    for k in frames {
+        next4 += period;
+        let d = next4 - now_ns() - 1500000;
+        if d > 0 {
+            var t = Timespec { sec: 0, nsec: d };
+            kevent_wait(kq, 0, 0, evs, 1, t);
+        }
+        while now_ns() < next4 { }
+        ts4.push(now_ns());
+    }
+    st_jitter("macos hybrid: kevent timeout to deadline-1.5ms then spin (burns ~1.5 ms/frame)", ts4, period, 1000000);
 }
 
 fn main() {
