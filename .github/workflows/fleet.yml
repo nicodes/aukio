@@ -151,6 +151,8 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Keep LF line endings so the patch and goose format agree
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
@@ -256,3 +258,41 @@ jobs:
           goose run --offline --debug tests/playback.goose; rc=$?
           echo "TIMING bare ${SECONDS}s rc=$rc"
           exit $rc
+
+  # The compiler built with every blessed package compiled in, as the release binaries are: Riffle's audio
+  # path then needs no fetch and no SDL build in the project.
+  linux-builtin-all:
+    name: pin built with GOOSE_BUILTIN_LIBS=all (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: aardappel/goose
+          ref: ${{ env.GOOSE_REF }}
+          path: goose-src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with: { repository: nicodes/riffle, path: fleet/riffle, persist-credentials: false }
+      - name: Linux packages for SDL3
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libxext-dev \
+            libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxss-dev libxtst-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdrm-dev libgbm-dev libudev-dev libdbus-1-dev libasound2-dev \
+            libpulse-dev libpipewire-0.3-dev
+      - name: Build Goose with every blessed package
+        run: |
+          SECONDS=0
+          cmake -S goose-src -B goose-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGOOSE_BUILTIN_LIBS=all
+          cmake --build goose-build
+          echo "TIMING goose-build-all ${SECONDS}s"
+      - name: Riffle tests offline with no fetch (unpatched repo)
+        working-directory: fleet/riffle
+        run: |
+          export PATH="$GITHUB_WORKSPACE/goose-build:$PATH" GOOSE_HOME="$PWD/.goose-home"
+          SECONDS=0
+          goose run --offline --debug tests/playback.goose
+          echo "TIMING first-audio-run ${SECONDS}s"
+          python3 tests/consumer.py

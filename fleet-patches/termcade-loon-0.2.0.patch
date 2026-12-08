@@ -245,10 +245,26 @@ index 084342c..2035694 100644
  import std;
  
 diff --git a/src/developer.goose b/src/developer.goose
-index 333f2ef..9fae031 100644
+index 333f2ef..5fa35e7 100644
 --- a/src/developer.goose
 +++ b/src/developer.goose
-@@ -84,8 +84,9 @@ fn scaffold(requested: const u8[:]) -> i32 {
+@@ -71,6 +71,15 @@ fn write_toolkit(slug: const u8[:], packed: const u8[:]) -> bool {
+     return file == toolkit_files.len && start == packed.len;
+ }
+ 
++// Loon selects its operating-system backend through the project's generated `platform/loon.goose`, which the
++// entry file imports first. It is git-ignored, so every command that compiles a project writes it again.
++fn write_platform(directory: const u8[:]) -> bool {
++    var family: u8[>..] = [];
++    let backend = if env("OS", family) && family[..] == "Windows_NT" { "windows" } else { "posix" };
++    return termcade::ensure_directory(str(directory, "/platform"))
++        && write_file_atomic(str(directory, "/platform/loon.goose"), str("import loon.terminal.", backend, ";\n"));
++}
++
+ fn scaffold(requested: const u8[:]) -> i32 {
+     var slug: u8[>..] = [];
+     if !project_name(requested, slug) {
+@@ -84,8 +93,9 @@ fn scaffold(requested: const u8[:]) -> i32 {
          return 1;
      }
      if !(!is_dir(slug) && make_dir(slug)) { write_stderr(str("Could not create new project directory: ", slug, "\n")); return 1; }
@@ -260,18 +276,31 @@ index 333f2ef..9fae031 100644
          "import emden from \"nicodes/emden@v0.1.0\";\n",
          "import .game;\nimport os;\n\n",
          "fn main() {\n",
-@@ -96,7 +97,10 @@ fn scaffold(requested: const u8[:]) -> i32 {
+@@ -96,7 +106,7 @@ fn scaffold(requested: const u8[:]) -> i32 {
          "    if status != 0 { exit(status); }\n",
          "}\n");
      let entry = str(slug, "/main.goose");
 -    if !write_toolkit(slug, packed) || !write_file_atomic(entry, source) || !write_file_atomic(str(slug, "/.gitignore"), "dist/\n") {
-+    var family: u8[>..] = [];
-+    let backend = if env("OS", family) && family[..] == "Windows_NT" { "windows" } else { "posix" };
-+    if !write_toolkit(slug, packed) || !make_dir(str(slug, "/platform"))
-+        || !write_file_atomic(str(slug, "/platform/loon.goose"), str("import loon.terminal.", backend, ";\n")) || !write_file_atomic(entry, source) || !write_file_atomic(str(slug, "/.gitignore"), "dist/\nplatform/\n") {
++    if !write_toolkit(slug, packed) || !write_platform(slug) || !write_file_atomic(entry, source) || !write_file_atomic(str(slug, "/.gitignore"), "dist/\nplatform/\n") {
          // The folder was created here a moment ago and holds only what was written, so it can all go.
          termcade_pack::remove_tree(slug);
          write_stderr(str("Could not write starter files in ", slug, "\n"));
+@@ -113,6 +123,7 @@ fn run_project(path: const u8[:], check: bool) -> i32 {
+     let replay = str(directory, "/replay.txt");
+     if !file_exists(main) { write_stderr(str("Missing game entry point: ", main, "\n")); return 1; }
+     if check && !file_exists(replay) { write_stderr(str("Missing replay: ", replay, "\n")); return 1; }
++    if !write_platform(directory) { write_stderr(str("Could not write ", directory, "/platform/loon.goose\n")); return 1; }
+     var compiler: u8[>..] = [];
+     if !env("TERMCADE_GOOSE", compiler) || compiler.len == 0 { compiler.append("goose"); }
+     let status = if check { loon_terminal::run_attached(compiler, ["run", "--offline", main, "--", "--replay", replay]) }
+@@ -130,6 +141,7 @@ fn build_project(path: const u8[:]) -> i32 {
+     let directory: u8[>..] = if path[0] == '-' { str("./", path) } else { path };
+     let main = str(directory, "/main.goose");
+     if !file_exists(main) { write_stderr(str("Missing game entry point: ", main, "\n")); return 1; }
++    if !write_platform(directory) { write_stderr(str("Could not write ", directory, "/platform/loon.goose\n")); return 1; }
+     let platform = termcade_pack::current_platform();
+     if !termcade_pack::supported(platform) {
+         write_stderr("Could not tell which system and CPU this Termcade was built for, so the archive cannot be named. Run an installed release of Termcade.\n");
 diff --git a/src/game.goose b/src/game.goose
 index 9306eaa..daeee91 100644
 --- a/src/game.goose
@@ -471,7 +500,7 @@ index 5ef6675..05e049e 100644
  import riffle from "nicodes/riffle@v0.3.0";
  import termcade.sound.session;
 diff --git a/tests/test_cli.py b/tests/test_cli.py
-index eb4d0e1..e7b6c83 100644
+index eb4d0e1..0723e16 100644
 --- a/tests/test_cli.py
 +++ b/tests/test_cli.py
 @@ -76,7 +76,7 @@ class Workflows(unittest.TestCase):
@@ -483,6 +512,15 @@ index eb4d0e1..e7b6c83 100644
              self.assertIn('nicodes/emden@v0.1.0', entry)
              game = (project / 'game.goose').read_text(encoding='utf-8')
              for field in ('layers:', 'layer_count:', 'pause_key:'):
+@@ -221,7 +221,7 @@ class Packaging(unittest.TestCase):
+         for target in ('Linux-x86_64', 'Linux-arm64', 'Darwin-arm64', 'Darwin-x86_64', 'Windows-x86_64'):
+             self.assertIn(f'target: {target}', workflow)
+         self.assertIn('gh release create', workflow)
+-        self.assertEqual((self.project / '.gitignore').read_text(encoding='utf-8'), 'dist/\n')
++        self.assertEqual((self.project / '.gitignore').read_text(encoding='utf-8'), 'dist/\nplatform/\n')
+         # Every action is pinned by commit.
+         for use in re.findall(r'uses: (\S+)', workflow):
+             self.assertRegex(use, r'@[0-9a-f]{40}$')
 diff --git a/tests/wardline.goose b/tests/wardline.goose
 index 2941918..fa4efd2 100644
 --- a/tests/wardline.goose
