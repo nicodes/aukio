@@ -1,10 +1,10 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 902b799a4589b289332895b64620f066fd67ce9eb4998471e96d3431c1eb960c -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 75d0fa144b1d3be81f4f526f9bb31d2ce253e088f6cbeb656b67e5100c92a317 -->
 
 # Aukio
 
 Aukio is an async runtime for Goose. Tasks are Goose coroutines that wait with ordinary calls, such as `aukio_sleep(100)`. A task table that the application declares holds the coroutine frames, and `aukio::run` drives them.
 
-Aukio is early. It waits on the real operating system on Linux, macOS and Windows: timers with exact deadlines (the timer wheel sits on an epoll or kqueue wait, or on a high-resolution timer on Windows), terminal input readiness, window resizes and signals, in `aukio::run` for servers and in `aukio::wait_until`, which paces an application's own loop by absolute deadlines and returns early on input. A 60 Hz loop keeps its frame interval within 1 ms at the 99th percentile on Linux and Windows in CI. Beside that sit a scheduler and task table, cancellation with a grace period, select and join, channels and sync primitives, and a deterministic backend with in-memory streams and fault injection (`aukio_testing::use_sim(seed)`), so the same seed repeats a run exactly. Sockets are not there yet, and the API will change.
+Aukio is early. It waits on the real operating system on Linux, macOS and Windows: timers with exact deadlines (the timer wheel sits on an epoll or kqueue wait, or on a high-resolution timer on Windows), terminal input readiness, window resizes and signals, in `aukio::run` for servers and in `aukio::wait_until`, which paces an application's own loop by absolute deadlines and returns early on input. A 60 Hz loop keeps its frame interval within 1 ms at the 99th percentile on Linux and Windows in CI. Beside that sit a scheduler and task table, cancellation with a grace period, select and join, channels and sync primitives, and a deterministic backend with in-memory streams and fault injection (`aukio_testing::use_sim(seed)`), so the same seed repeats a run exactly. TCP works on Linux and macOS: `aukio::tcp_listen` and `aukio_accept` serve, `aukio::tcp_socket` and `aukio_connect` connect, and `aukio_read` and `aukio_write_all` move bytes into buffers the application owns, on epoll and kqueue, with the same API on the simulation backend (including injected failures). An idle connection costs 127 bytes of runtime memory beside the application's own buffer. On Windows the socket calls report `Err.Unsupported` for now. The API will change.
 
 [Documentation](https://nicodes.github.io/aukio/)
 
@@ -76,6 +76,7 @@ Spawn tasks with `aukio::spawn(tasks, greet { "ada", 3 })`, drive them with `auk
 | `mise run help` | Lists the tasks (works offline). |
 | `mise run setup` | Installs the locked tools, builds the pinned Goose compiler and writes the platform files. |
 | `mise run build` | Builds every example natively, in release and debug, and checks what it prints. |
-| `mise run test` | Runs `test:lint`, `test:unit`, `test:integration` and `test:security`. |
+| `mise run test` | Runs `test:lint`, `test:unit`, `test:sim`, `test:integration`, `test:timing` and `test:security`. |
 | `mise run test:timing` | The 60 Hz pacing test on the real clock (needs a C compiler; CI runs it on every system). |
 | `mise run bench` | Prints what one resume costs against frame size and combinator nesting (needs a C compiler). |
+| `python tools/bench_echo.py` | Measures Aukio's echo server against a Tokio one on this machine (Linux; needs Cargo and a C compiler). |

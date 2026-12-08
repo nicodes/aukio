@@ -4,6 +4,7 @@ import src.time.clock;
 import src.time.wheel;
 import src.core.state;
 import src.core.register;
+import src.io.net;
 
 // Spawning, resuming, results, cancellation, the scheduler loop and the diagnostics. The functions here take the
 // application's task table, a root struct with one `Cell<kind>[>..]` array per coroutine type, because resuming a
@@ -412,7 +413,8 @@ fn detail_poll_budget<TT>(tasks: TT&, budget_ns: i64) -> i64 {
     return detail_live;
 }
 
-// Asks every task to stop, lets them clean up for `deadline_ms` milliseconds of runtime clock, then kills the rest.
+// Asks every task to stop, lets them clean up for `deadline_ms` milliseconds of runtime clock, then kills the rest and
+// closes the sockets and listeners that are still open.
 // A task that keeps running after the cancel was delivered is killed at the deadline like any other.
 fn shutdown<TT>(tasks: TT&, deadline_ms: i64) {
     check(tasks);
@@ -444,6 +446,7 @@ fn shutdown<TT>(tasks: TT&, deadline_ms: i64) {
         }
         slot += 1;
     }
+    detail_close_all_sockets();
 }
 
 // The runtime clock reading at which the next timer is due, or `NO_DEADLINE`; the current time when a task is ready.

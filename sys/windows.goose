@@ -172,3 +172,55 @@ fn wait(until: i64) {
     if console_at == 0 && r == 0 { aukio::detail_os_wake_kind(aukio::detail_SOURCE_CONSOLE); }
     if aukio::detail_waiting_resize > 0 { check_resize(); }
 }
+
+// ---- sockets ----
+//
+// Windows TCP is not implemented yet. The functions exist so that the portable code type-checks against every backend;
+// each reports `UNSUPPORTED`, and `aukio::tcp_listen` and `aukio::tcp_socket` return `Err.Unsupported`.
+
+let UNSUPPORTED: i64 = -999;
+
+// The error a failed call reports, by system error code.
+fn err_of(e: i32) -> aukio::Err { return aukio::Err.Os { e }; }
+
+// Whether `accept` failing with this code concerns one connection rather than the listener: never, until sockets exist.
+fn accept_retry(e: i32) -> bool { return false; }
+
+// Not implemented: every socket call reports `UNSUPPORTED`.
+fn sock_open(v6: bool) -> i64 { return UNSUPPORTED; }
+
+// Not implemented.
+fn sock_listen(fd: i64, v6: bool, ip: u8[16]&, port: i64, backlog: i64, reuse_port: bool) -> i64 { return UNSUPPORTED; }
+
+// Not implemented.
+fn sock_connect(fd: i64, v6: bool, ip: u8[16]&, port: i64) -> i64 { return UNSUPPORTED; }
+
+// Not implemented.
+fn sock_register(fd: i64, handle: u64) -> i64 { return UNSUPPORTED; }
+
+// Not implemented.
+fn sock_unregister(fd: i64) {}
+
+// Not implemented.
+fn sock_accept(fd: i64, ip: u8[16]&, port: i64&, v6: bool&) -> i64 { return UNSUPPORTED; }
+
+// Not implemented.
+fn sock_recv(fd: i64, buf: u8&, n: i64) -> i64 { return UNSUPPORTED; }
+
+// Not implemented.
+fn sock_send(fd: i64, buf: const u8&, n: i64) -> i64 { return UNSUPPORTED; }
+
+// Not implemented.
+fn sock_shutdown_write(fd: i64) {}
+
+// Not implemented.
+fn sock_close(fd: i64) {}
+
+// Not implemented: no connection attempt can have left an error.
+fn sock_so_error(fd: i64) -> i32 { return 0; }
+
+// Not implemented.
+fn sock_nodelay(fd: i64, on: bool) -> i64 { return UNSUPPORTED; }
+
+// Not implemented.
+fn sock_name(fd: i64, peer: bool, ip: u8[16]&, port: i64&, v6: bool&) -> i64 { return UNSUPPORTED; }

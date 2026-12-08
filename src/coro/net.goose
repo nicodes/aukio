@@ -3,13 +3,67 @@ import src.core.state;
 import src.core.leaf;
 import src.io.source;
 import src.io.net;
+import src.io.sock;
 import src.sim.pipe;
+import src.sim.net;
 import src.coro.leaves;
 
-// Waits for a connection on `listener`. Sockets are not implemented yet: the result is `Err.Unsupported`.
+// Waits for a connection on `listener`. `Err.Ok` with the new stream; `Err.TooManyFiles` when the process or the system
+// is out of descriptors or memory, in which case the connection stays queued and the caller should back off (for example
+// `aukio_sleep(50)`) before accepting again, since the listener stays readable and a retry would spin; `Err.Again` when
+// a connection was dropped before accept and the budget ran out (try again). A connection aborted before accept is
+// skipped. Only one task may wait on a listener at a time: to spread connections over tasks, hand the streams over a
+// channel. Stops with `Err.Cancelled` when the task is asked to stop.
 coro fn aukio_accept(listener: aukio::TcpListener) -> aukio::Accepted yield aukio::Waits resume aukio::Event {
-    if false { let ev = yield aukio::Waits {}; }
-    return aukio::Accepted { aukio::Err.Unsupported, aukio::TcpStream {} };
+    loop {
+        if aukio::detail_take_cancel() { return aukio::Accepted { aukio::Err.Cancelled, aukio::TcpStream {} }; }
+        if aukio::detail_budget_spent() {
+            let e = aukio_yield_now();
+            if e != aukio::Err.Ok { return aukio::Accepted { e, aukio::TcpStream {} }; }
+        }
+        let i = aukio::detail_source_check(listener.source);
+        var a = aukio::Accepted { aukio::Err.Again, aukio::TcpStream {} };
+        if aukio::detail_sources[i].kind == aukio::detail_SOURCE_SIMLISTEN {
+            a = aukio::detail_sim_try_accept(listener.source);
+        } else {
+            a = aukio::detail_sock_try_accept(listener.source);
+        }
+        if a.err != aukio::Err.Again {
+            aukio::detail_spend();
+            return a;
+        }
+        var w = aukio::Waits {};
+        w.items.push(aukio::Interest.Readable { listener.source });
+        let ev = yield w;
+        if aukio::detail_is_cancel(ev) { return aukio::Accepted { aukio::Err.Cancelled, aukio::TcpStream {} }; }
+    }
+}
+
+// Connects the stream made by `aukio::tcp_socket` to `addr`, waiting until the connection is made. `Err.Refused` when
+// nothing listens there, `Err.TimedOut` when the system gives up, `Err.Cancelled` when the task is asked to stop. To put
+// a deadline on it, run it under `aukio_timeout`; the stream is then in an unknown state and must be closed. A stream
+// can be connected once.
+coro fn aukio_connect(stream: aukio::TcpStream, addr: aukio::Addr) -> aukio::Err yield aukio::Waits resume aukio::Event {
+    if aukio::detail_take_cancel() { return aukio::Err.Cancelled; }
+    let i = aukio::detail_source_check(stream.source);
+    if aukio::detail_sources[i].kind == aukio::detail_SOURCE_PIPE {
+        let d = aukio::detail_sim_connect_delay();
+        if d > 0 {
+            let e = aukio_sleep_ns(d);
+            if e != aukio::Err.Ok { return e; }
+        }
+        return aukio::detail_sim_connect(stream.source, addr);
+    }
+    let started = aukio::detail_sock_connect_start(stream.source, addr);
+    if started != aukio::Err.Again { return started; }
+    loop {
+        var w = aukio::Waits {};
+        w.items.push(aukio::Interest.Writable { stream.source });
+        let ev = yield w;
+        if aukio::detail_is_cancel(ev) { return aukio::Err.Cancelled; }
+        let r = aukio::detail_sock_connect_finish(stream.source);
+        if r != aukio::Err.Again { return r; }
+    }
 }
 
 // Reads into `out`, waiting until at least one byte can be read. `n` is 0 with `Err.Ok` at end of file. Stops with
@@ -21,7 +75,7 @@ coro fn aukio_read(stream: aukio::TcpStream, out: u8[:]) -> aukio::Io yield auki
             let e = aukio_yield_now();
             if e != aukio::Err.Ok { return aukio::Io { 0, e }; }
         }
-        let r = aukio::detail_pipe_try_read(stream.source, out);
+        let r = aukio::detail_stream_try_read(stream.source, out);
         if r.err != aukio::Err.Again {
             aukio::detail_spend();
             return r;
@@ -41,7 +95,7 @@ coro fn aukio_write(stream: aukio::TcpStream, data: const u8[:]) -> aukio::Io yi
             let e = aukio_yield_now();
             if e != aukio::Err.Ok { return aukio::Io { 0, e }; }
         }
-        let r = aukio::detail_pipe_try_write(stream.source, data);
+        let r = aukio::detail_stream_try_write(stream.source, data);
         if r.err != aukio::Err.Again {
             aukio::detail_spend();
             return r;

@@ -17,6 +17,7 @@ var aukio_anchor_tick:        aukio_tick[..1]        = [];
 var aukio_anchor_join_token:  aukio_join_token[..1]  = [];
 var aukio_anchor_notified:    aukio_notified[..1]    = [];
 var aukio_anchor_accept:      aukio_accept[..1]      = [];
+var aukio_anchor_connect:     aukio_connect[..1]     = [];
 var aukio_anchor_read:        aukio_read[..1]        = [];
 var aukio_anchor_write:       aukio_write[..1]       = [];
 var aukio_anchor_write_all:   aukio_write_all[..1]   = [];

@@ -1,0 +1,18 @@
+parse v4: Err.Ok 192.168.1.20 port 8080
+parse v6: Err.Ok true 32 1 13 184 0 1 port 443
+parse loopback: Err.Ok 1 port 7
+parse bad: Err.Invalid Err.Invalid Err.Invalid Err.Invalid Err.Invalid
+listen: Err.Ok
+local address ok: Err.Ok true 127.1
+acceptor: Err.Ok
+clients echoed 300000 bytes: 6 of 6, the server echoed 1800000
+the runtime holds 0
+back-pressure: sent 12288000 bytes, the slow reader got 12288000, verified: true
+connect to a closed port: Err.Refused
+listen on a port in use: Err.AddrInUse
+after the reset: read Err.Reset n 0, then Err.Reset
+accept without a free descriptor: Err.TooManyFiles
+accept after backing off: Err.Ok
+cancelled accept: Err.Cancelled, cancelled read: Err.Cancelled
+after shutdown: live 0, runtime holds 0
+done

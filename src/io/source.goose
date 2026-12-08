@@ -13,6 +13,22 @@ let detail_SOURCE_WATCH:   u8 = 2;
 let detail_SOURCE_CONSOLE: u8 = 3;
 let detail_SOURCE_SIGNAL:  u8 = 4;
 let detail_SOURCE_RESIZE:  u8 = 5;
+// A real stream socket and a real listening socket: edge triggered, with cached readiness bits (3.7).
+let detail_SOURCE_SOCKET:   u8 = 6;
+let detail_SOURCE_LISTENER: u8 = 7;
+// The simulation backend's listener: connections wait in a queue until a task accepts them.
+let detail_SOURCE_SIMLISTEN: u8 = 8;
+
+// True for the kinds that keep their readiness bits in the source (the simulation's pipes and listeners, the real
+// sockets), as opposed to the level-triggered kinds that are armed only while a task waits.
+fn detail_is_cached(kind: u8) -> bool {
+    return kind == detail_SOURCE_PIPE || kind == detail_SOURCE_SOCKET || kind == detail_SOURCE_LISTENER || kind == detail_SOURCE_SIMLISTEN;
+}
+
+// True for the kinds the operating system reports on (a task that waits on one keeps the real loop alive).
+fn detail_is_real(kind: u8) -> bool {
+    return kind != detail_SOURCE_PIPE && kind != detail_SOURCE_SIMLISTEN;
+}
 
 // A descriptor or event the application watches for readiness; made by `aukio::watch_fd` or `aukio::watch_console`
 // and passed to `aukio_readable` and `aukio_writable`.
@@ -30,21 +46,33 @@ struct detail_Source {
     writer_index: u8   = 0,
     has_writer:   bool = false,
     next_free:    i32  = -1,
-    // Pipe ends: the other end (or -1 once it closed), and the inbox ring, a chunk of the simulation's byte arena.
-    peer:  i32 = -1,
-    chunk: i32 = -1,
-    head:  i32 = 0,
-    len:   i32 = 0,
+    // Pipe ends: the index of the end's record in `detail_pipes`, or -1.
+    aux: i32 = -1,
     // Operating-system kinds: the descriptor (or the signal number) and whether the descriptor is always ready.
     fd:     i64  = -1,
     always: bool = false,
+    // Sockets: the first error the operating system reported (an errno, 0 for none), whether the stream is connected,
+    // and whether the reactor knows the descriptor. Simulated streams made by `tcp_socket` and `aukio_accept` are `net`:
+    // `shutdown` closes them with the real sockets.
+    err:        i32  = 0,
+    connected:  bool = false,
+    registered: bool = false,
+    net:        bool = false,
 }
+
+// A simulated pipe end's own state, kept outside the source so a real connection does not pay for it: the other end
+// (or -1 once it closed), and the inbox ring, a chunk of the simulation's byte arena with its read position and fill.
+struct detail_Pipe { peer: i32 = -1, chunk: i32 = -1, head: i32 = 0, len: i32 = 0, next_free: i32 = -1 }
+var detail_pipes:     detail_Pipe[>..] = [];
+var detail_pipe_free: i32              = -1;
 
 var detail_sources:      detail_Source[>..] = [];
 var detail_source_free:  i32                = -1;
 var detail_source_count: i64                = 0;
 
 fn detail_source_reset() {
+    detail_pipes.clear();
+    detail_pipe_free = -1;
     detail_sources.clear();
     detail_source_free = -1;
     detail_source_count = 0;
@@ -65,19 +93,36 @@ fn detail_source_alloc(kind: u8, ready: u8) -> i64 {
     s.ready = ready;
     s.has_reader = false;
     s.has_writer = false;
-    s.peer = -1;
-    s.chunk = -1;
-    s.head = 0;
-    s.len = 0;
+    s.aux = -1;
     s.fd = -1;
     s.always = false;
+    s.err = 0;
+    s.connected = false;
+    s.registered = false;
+    s.net = false;
     s.next_free = -1;
+    if kind == detail_SOURCE_PIPE {
+        var k = detail_pipe_free;
+        if k >= 0 {
+            detail_pipe_free = detail_pipes[k as i64].next_free;
+        } else {
+            detail_pipes.push(detail_Pipe {});
+            k = (detail_pipes.len - 1) as i32;
+        }
+        detail_pipes[k as i64] = detail_Pipe {};
+        detail_sources[i].aux = k;
+    }
     detail_source_count += 1;
     return i;
 }
 
 fn detail_source_release(i: i64) {
     let s .= detail_sources[i];
+    if s.aux >= 0 {
+        detail_pipes[s.aux as i64].next_free = detail_pipe_free;
+        detail_pipe_free = s.aux;
+        s.aux = -1;
+    }
     s.used = false;
     s.generation += 1;
     if s.generation == 0 { s.generation = 1; }
@@ -103,7 +148,7 @@ fn detail_source_check(handle: u64) -> i64 {
 fn detail_source_clear(i: i64, reader: bool) {
     let s .= detail_sources[i];
     if reader { s.has_reader = false; } else { s.has_writer = false; }
-    if s.kind != detail_SOURCE_PIPE { detail_os_disarm(i, reader); }
+    if detail_is_real(s.kind) { detail_os_disarm(i, reader); }
 }
 
 // Sets and clears readiness bits and wakes the reader or writer the new bits satisfy.
