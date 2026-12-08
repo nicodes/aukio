@@ -226,7 +226,7 @@ def integration():
 
 
 # The systems whose terminal waits are tested through a pseudo-terminal or ConPTY so far.
-TERMINAL_SYSTEMS = {"linux", "macos"}
+TERMINAL_SYSTEMS = {"linux", "macos", "windows"}
 
 
 def terminal_program():
