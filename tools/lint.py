@@ -1,7 +1,7 @@
 """Aukio's repository checks that Goose's own formatter and checker do not cover.
 
 1. Every non-generic top-level `coro fn` in the package has a layout anchor in a frames.goose, and every anchor
-   names a coroutine (draft 2 in the project's upstream notes).
+   names a coroutine (draft 2).
 2. The product is pure Goose: no tracked file is C, C++, Objective-C or another compiled source.
 3. The only tracked Markdown file is the root README.md.
 4. The public site in docs/ ships the repository's own examples and platform generator byte for byte, and the README

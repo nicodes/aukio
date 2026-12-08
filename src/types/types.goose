@@ -1,7 +1,7 @@
 namespace aukio;
 
-// The types every task shares. These are the M0 skeleton shapes: they are enough to run the documented
-// examples on the simulated clock, and M1 replaces them with the full wait protocol.
+// The types every task shares. These are skeleton shapes: they are enough to run the documented
+// examples on the simulated clock, and will be replaced by the full wait protocol.
 
 // A deadline that never arrives.
 let NO_DEADLINE: i64 = 9223372036854775807;
