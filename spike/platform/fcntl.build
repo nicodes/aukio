@@ -1,0 +1,2 @@
+dylibs_macos = ["c=libSystem.B.dylib"];
+dylibs_linux = ["c=libc.so.6"];

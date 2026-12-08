@@ -1,15 +1,16 @@
 name: spike
 on:
   push:
-    branches: [spike/m0-macos]
+    branches: [spike/m0-platform]
+  workflow_dispatch:
 jobs:
   probe:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -17,40 +18,41 @@ jobs:
           repository: aardappel/goose
           ref: 052dc6ff8d749decc0346ee1bb73dc2772385115
           path: goose-src
-      - name: Build Goose
+      - name: Runner versions
+        shell: bash
         run: |
-          uname -m; sw_vers; clang --version | head -1
-          brew install ninja
-          cmake -S goose-src -B goose-build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build goose-build
-          goose-build/goose --version || true
-      - name: Native builds
+          uname -a || true
+          cmake --version | head -1
+          if [ "$RUNNER_OS" = Linux ]; then lsb_release -ds; gcc --version | head -1; clang --version | head -1 || true; ninja --version || sudo apt-get install -y ninja-build; fi
+          if [ "$RUNNER_OS" = macOS ]; then sw_vers; clang --version | head -1; fi
+      - name: Cache Goose build
+        uses: actions/cache@v4
+        with:
+          path: goose-build
+          key: goose-${{ matrix.os }}-052dc6ff-v1
+      - name: Build Goose (cold build timed)
+        if: runner.os != 'Windows'
         run: |
-          cd spike
-          ../goose-build/goose build -o probe_native probe.goose
-          ../goose-build/goose build -o kq_native kq.goose
-          ls -l probe_native kq_native
-      - name: probe.goose (goose run, in-process TinyCC)
-        if: always()
+          [ -x goose-build/goose ] && echo "CACHE HIT: skipping build" && exit 0
+          [ "$RUNNER_OS" = macOS ] && brew install ninja
+          time cmake -S goose-src -B goose-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          time cmake --build goose-build
+      - name: Build Goose (MSVC, cold build timed)
+        if: runner.os == 'Windows'
+        shell: bash
         run: |
-          echo "##### ${{ matrix.os }} $(uname -m) BACKEND=run"
-          cd spike && perl -e 'alarm 60; exec @ARGV' ../goose-build/goose run probe.goose
-      - name: probe.goose (goose build, native)
-        if: always()
-        run: |
-          echo "##### ${{ matrix.os }} $(uname -m) BACKEND=native"
-          cd spike && perl -e 'alarm 60; exec @ARGV' ./probe_native
-      - name: kq.goose under pty (goose run)
-        if: always()
-        run: |
-          echo "##### ${{ matrix.os }} $(uname -m) BACKEND=run (pty via script)"
-          cd spike
-          (sleep 1; printf 'x\n'; sleep 5) | script -q /dev/null ../goose-build/goose run kq.goose
-          echo "##### BACKEND=run (no pty, plain stdin)"
-          (sleep 1; printf 'x\n'; sleep 5) | ../goose-build/goose run kq.goose || true
-      - name: kq.goose under pty (native)
-        if: always()
-        run: |
-          echo "##### ${{ matrix.os }} $(uname -m) BACKEND=native (pty via script)"
-          cd spike
-          (sleep 1; printf 'x\n'; sleep 5) | script -q /dev/null ./kq_native
+          [ -x goose-build/Release/goose.exe ] && echo "CACHE HIT: skipping build" && exit 0
+          time cmake -S goose-src -B goose-build -DCMAKE_BUILD_TYPE=Release
+          time cmake --build goose-build --config Release
+      - name: Probes (Linux)
+        if: runner.os == 'Linux'
+        run: spike/platform/run_unix.sh ${{ matrix.os }} fcntl linux
+        env: { GITHUB_WORKSPACE: "${{ github.workspace }}" }
+      - name: Probes (macOS)
+        if: runner.os == 'macOS'
+        run: spike/platform/run_unix.sh ${{ matrix.os }} fcntl macos
+        env: { GITHUB_WORKSPACE: "${{ github.workspace }}" }
+      - name: Probes (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: spike/platform/run_windows.sh
