@@ -2,7 +2,8 @@
 
     python tools/run_tests.py unit          # examples, layout and platform programs
     python tools/run_tests.py security      # aborts and the platform generator's input checks
-    python tools/run_tests.py integration   # a consumer package importing Aukio
+    python tools/run_tests.py integration   # a consumer package importing Aukio, and the terminal tests
+    python tools/run_tests.py timing        # the 60 Hz pacing test
     python tools/run_tests.py sim           # the seeded wake-protocol fuzzer
     python tools/run_tests.py check         # type-check every example and test program
 
@@ -40,6 +41,7 @@ UNIT = [
     ("tests/unit/sync.goose", [], "unit_sync.out"),
     ("tests/unit/sim.goose", [], "unit_sim.out"),
     ("tests/unit/wake.goose", [], "unit_wake.out"),
+    ("tests/real/timers.goose", [], "real_timers.out"),
 ]
 # (program, text the abort must print)
 SIM = [
@@ -129,9 +131,10 @@ def layout_orders(goose):
 def programs():
     """Every program in the repository that imports Aukio: the examples and the test programs."""
     found = sorted(str(path.relative_to(ROOT)).replace(os.sep, "/") for path in (ROOT / "examples").glob("*/main.goose"))
-    for directory in ("tests/unit", "tests/sim", "tests/security"):
+    for directory in ("tests/unit", "tests/sim", "tests/security", "tests/real"):
         found += sorted(str(path.relative_to(ROOT)).replace(os.sep, "/") for path in (ROOT / directory).glob("*.goose"))
-    return found + ["tests/platform/main.goose", "tests/layout/app/main.goose"]
+    # The terminal programs bind their own system libraries, so only the one for this system is checked.
+    return found + ["tests/platform/main.goose", "tests/layout/app/main.goose"] + [p for p in [terminal_program()] if (ROOT / p).exists()]
 
 
 def check():
@@ -222,13 +225,69 @@ def integration():
             consume(fetched, f'import aukio from "github.com/nicodes/aukio@{ref}";', f"git consumer at {ref[:8]}")
 
 
+# The systems whose backend waits on descriptors, signals and the console (the others wait on timers only so far).
+REACTOR_SYSTEMS = {"linux"}
+
+
+def terminal_program():
+    return "tests/terminal/windows.goose" if os_name() == "windows" else "tests/terminal/unix.goose"
+
+
+def terminal():
+    """A program waiting on a terminal, driven through a pseudo-terminal (Linux, macOS) or ConPTY (Windows)."""
+    if os_name() not in REACTOR_SYSTEMS:
+        print(f"skipped: the {os_name()} backend does not wait on terminals yet")
+        return
+    if os_name() == "windows":
+        scripts = ["tests/terminal/conpty_test.py"]
+    else:
+        scripts = ["tests/terminal/pty_test.py"]
+    for script in scripts:
+        for mode in (["run", "native"] if NATIVE else ["run"]):
+            done = subprocess.run([sys.executable, str(ROOT / script), mode], cwd=ROOT, env=goose_env(), text=True,
+                                  capture_output=True, timeout=300)
+            if done.returncode != 0:
+                raise AssertionError(f"{script} ({mode}) failed\n{done.stdout}{done.stderr}")
+            print(f"{done.stdout.strip()} ({mode})")
+
+
+def timing():
+    """The 60 Hz pacing test. It gates on Linux and Windows and only reports on macOS, whose virtual machines are too
+    noisy to judge (a real-Mac check is separate)."""
+    if os_name() not in REACTOR_SYSTEMS:
+        print(f"skipped: the {os_name()} backend does not have its precise timers yet")
+        return
+    goose = goose_binary()
+    program = "tests/real/jitter.goose"
+    mode = "report" if os_name() == "macos" else "gate"
+    stage = tempfile.mkdtemp(prefix="aukio-timing-", dir=ensure_artifacts())
+    try:
+        done = execute([goose, "run", "--debug", program, "--", mode])
+        print(done.stdout, end="")
+        if done.returncode != 0:
+            raise AssertionError(f"{program} (run, {mode}) failed\n{done.stderr}")
+        if NATIVE:
+            binary = os.path.join(stage, "jitter" + EXE)
+            built = execute([goose, "build", program, "-o", binary])
+            if built.returncode != 0:
+                raise AssertionError(f"{program} did not build\n{built.stdout}{built.stderr}")
+            done = execute([binary, mode])
+            print(done.stdout, end="")
+            if done.returncode != 0:
+                raise AssertionError(f"{program} (native, {mode}) failed\n{done.stderr}")
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    print(f"ok 60 Hz pacing ({mode})")
+
+
 def ensure_artifacts():
     ARTIFACTS.mkdir(exist_ok=True)
     return str(ARTIFACTS)
 
 
 def main(argv):
-    groups = {"unit": [unit], "security": [aborts, generator], "integration": [integration], "check": [check], "sim": [sim]}
+    groups = {"unit": [unit], "security": [aborts, generator], "integration": [integration, terminal], "check": [check], "sim": [sim],
+              "timing": [timing]}
     if len(argv) != 2 or argv[1] not in groups:
         raise SystemExit(__doc__)
     for step in groups[argv[1]]:

@@ -1,5 +1,6 @@
 // Taking the result of a task that has not finished must stop the program, not read a stale frame.
 import aukio from "../..";
+import platform.aukio;
 
 coro fn slow() -> i64 yield aukio::Waits resume aukio::Event {
     aukio_sleep(10);

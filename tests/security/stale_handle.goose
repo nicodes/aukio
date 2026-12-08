@@ -1,5 +1,6 @@
 // A handle whose task was taken must stop the program, in every build, not reach a reused slot.
 import aukio from "../..";
+import platform.aukio;
 
 coro fn quick() -> i64 yield aukio::Waits resume aukio::Event {
     aukio_sleep(1);

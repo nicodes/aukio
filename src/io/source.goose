@@ -3,11 +3,20 @@ import src.types.types;
 import src.core.state;
 
 // Reactor sources: what a task waits on for readiness. A source holds cached readiness bits, one reader and one
-// writer. Handles (`TcpStream`) carry the source index and its generation, so a stale copy of a closed stream aborts
-// instead of reaching a reused slot. The simulation backend's pipe ends are the only kind of source until the
-// operating-system backends land; the readiness protocol is the one they will use.
+// writer. Handles (`TcpStream`, `Source`) carry the source index and its generation, so a stale copy of a closed
+// stream aborts instead of reaching a reused slot. The simulation backend's pipe ends keep their bits in the source.
+// The operating-system kinds (a watched descriptor, the console, a signal, a resize) keep none: they are level
+// triggered and armed only while a task waits, and the operating system's report wakes that task directly.
 
-let detail_SOURCE_PIPE: u8 = 1;
+let detail_SOURCE_PIPE:    u8 = 1;
+let detail_SOURCE_WATCH:   u8 = 2;
+let detail_SOURCE_CONSOLE: u8 = 3;
+let detail_SOURCE_SIGNAL:  u8 = 4;
+let detail_SOURCE_RESIZE:  u8 = 5;
+
+// A descriptor or event the application watches for readiness; made by `aukio::watch_fd` or `aukio::watch_console`
+// and passed to `aukio_readable` and `aukio_writable`.
+struct Source { source: u64 = 0 }
 
 struct detail_Source {
     generation:   u32  = 1,
@@ -26,6 +35,9 @@ struct detail_Source {
     chunk: i32 = -1,
     head:  i32 = 0,
     len:   i32 = 0,
+    // Operating-system kinds: the descriptor (or the signal number) and whether the descriptor is always ready.
+    fd:     i64  = -1,
+    always: bool = false,
 }
 
 var detail_sources:      detail_Source[>..] = [];
@@ -57,6 +69,8 @@ fn detail_source_alloc(kind: u8, ready: u8) -> i64 {
     s.chunk = -1;
     s.head = 0;
     s.len = 0;
+    s.fd = -1;
+    s.always = false;
     s.next_free = -1;
     detail_source_count += 1;
     return i;
@@ -89,6 +103,7 @@ fn detail_source_check(handle: u64) -> i64 {
 fn detail_source_clear(i: i64, reader: bool) {
     let s .= detail_sources[i];
     if reader { s.has_reader = false; } else { s.has_writer = false; }
+    if s.kind != detail_SOURCE_PIPE { detail_os_disarm(i, reader); }
 }
 
 // Sets and clears readiness bits and wakes the reader or writer the new bits satisfy.

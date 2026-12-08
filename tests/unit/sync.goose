@@ -1,6 +1,7 @@
 // Channels, oneshots and notify: FIFO order, closing, permits, and wake-one forwarding when a woken waiter is
 // killed or cancelled before it runs.
 import aukio from "../..";
+import platform.aukio;
 
 struct Item { id: i64, from: i64 }
 

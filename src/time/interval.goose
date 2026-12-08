@@ -4,6 +4,7 @@ import src.time.clock;
 
 // The deadline `ns` nanoseconds from now, without overflow: a huge sleep never fires.
 fn detail_after(ns: i64) -> i64 {
+    detail_clock_refresh();
     if ns <= 0 { return detail_now_ns; }
     if ns >= NO_DEADLINE - detail_now_ns { return NO_DEADLINE; }
     return detail_now_ns + ns;

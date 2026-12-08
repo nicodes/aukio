@@ -1,5 +1,6 @@
 // When every task waits for something that can never happen, run must say so and stop, not hang.
 import aukio from "../..";
+import platform.aukio;
 
 struct Item { id: i64 }
 var chan = aukio::channel<Item>(2);

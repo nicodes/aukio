@@ -399,6 +399,7 @@ fn detail_free_task(slot: i64) {
 fn detail_arm_grace(token: u64, grace_ms: i64) {
     let h .= detail_heads[detail_token_slot(token)];
     detail_grace_clear(h);
+    detail_clock_refresh();
     if grace_ms > 0 { h.grace = detail_timer_add(detail_now_ns + grace_ms * 1000000, token, detail_TIMER_GRACE); }
 }
 

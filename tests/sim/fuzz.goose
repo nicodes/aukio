@@ -2,6 +2,7 @@
 // cancelled or killed at random, over many seeds, with the runtime's invariants checked after every poll. After each
 // seed every timer, wait entry and slot must be gone (N-LEAK-1). A failing run is reproduced by its seed.
 import aukio from "../..";
+import platform.aukio;
 
 struct Item { id: i64 }
 var chan = aukio::channel<Item>(4);

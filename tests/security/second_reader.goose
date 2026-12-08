@@ -1,5 +1,6 @@
 // Two tasks waiting to read one stream is a programming error and must stop the program.
 import aukio from "../..";
+import platform.aukio;
 
 var io: u8[8] = [0; 8];
 

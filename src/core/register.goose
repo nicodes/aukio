@@ -5,6 +5,16 @@ import src.time.wheel;
 import src.core.state;
 import src.io.source;
 
+// The readiness a task finds when it starts to wait on source `si`: the cached bits of a simulated pipe; for an
+// operating-system source none, since it is level triggered and armed only while a task waits, except for a
+// descriptor the operating system cannot poll (a regular file), which is always ready.
+fn detail_source_bits(si: i64, reading: bool) -> u8 {
+    let s .= detail_sources[si];
+    if s.kind == detail_SOURCE_PIPE { return s.ready; }
+    if s.always { return if reading { detail_READABLE } else { detail_WRITABLE }; }
+    return 0;
+}
+
 // Enters a task that just yielded `w` in everything it waits for, and sets its state: waiting, or ready at once
 // when an interest is already satisfied. `Interest.Now` makes it ready for a later turn.
 fn detail_register(token: u64, w: Waits) {
@@ -44,7 +54,7 @@ fn detail_register(token: u64, w: Waits) {
             },
             Readable r => {
                 let si = detail_source_check(r.source);
-                let bits = detail_sources[si].ready;
+                let bits = detail_source_bits(si, true);
                 if bits & (detail_READABLE | detail_READ_CLOSED | detail_FAILED) != 0 {
                     immediate = true;
                     imm_event = Event.Ready { n, bits };
@@ -54,11 +64,12 @@ fn detail_register(token: u64, w: Waits) {
                     detail_sources[si].reader = token;
                     detail_sources[si].reader_index = n;
                     detail_heads[slot].regs.push(detail_Reg { detail_R_READER, si as u32 });
+                    if detail_sources[si].kind != detail_SOURCE_PIPE { detail_os_arm(si, true); }
                 }
             },
             Writable r => {
                 let si = detail_source_check(r.source);
-                let bits = detail_sources[si].ready;
+                let bits = detail_source_bits(si, false);
                 if bits & (detail_WRITABLE | detail_WRITE_CLOSED | detail_FAILED) != 0 {
                     immediate = true;
                     imm_event = Event.Ready { n, bits };
@@ -68,6 +79,7 @@ fn detail_register(token: u64, w: Waits) {
                     detail_sources[si].writer = token;
                     detail_sources[si].writer_index = n;
                     detail_heads[slot].regs.push(detail_Reg { detail_R_WRITER, si as u32 });
+                    if detail_sources[si].kind != detail_SOURCE_PIPE { detail_os_arm(si, false); }
                 }
             },
         }

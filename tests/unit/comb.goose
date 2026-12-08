@@ -1,5 +1,6 @@
 // Combinators: timeout, select2/3 and join2/3, nested, cancelled, and what a dropped loser leaves behind.
 import aukio from "../..";
+import platform.aukio;
 
 coro fn nap(label: i64, ms: i64) -> i64 yield aukio::Waits resume aukio::Event {
     let e = aukio_sleep(ms);

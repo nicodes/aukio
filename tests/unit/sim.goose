@@ -1,6 +1,7 @@
 // The simulation backend: in-memory streams with blocking, half-close and reset, seeded fault injection, and
 // byte-for-byte determinism for a given seed.
 import aukio from "../..";
+import platform.aukio;
 
 let MESSAGE: const u8[:] = "the quick brown fox jumps over the lazy dog, twice: the quick brown fox";
 // Frames that hold slices of two different globals cannot be handed back together by a combinator, and slices of

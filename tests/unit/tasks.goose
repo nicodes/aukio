@@ -1,5 +1,6 @@
 // Task table, tokens, join, results, cancellation, kill, shutdown and dump, on the simulation backend.
 import aukio from "../..";
+import platform.aukio;
 
 var log: u8[>..] = [];
 

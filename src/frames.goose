@@ -7,6 +7,7 @@ import .coro.leaves;
 import .coro.compound;
 import .coro.channel;
 import .coro.net;
+import .coro.source;
 
 var aukio_anchor_yield_now:   aukio_yield_now[..1]   = [];
 var aukio_anchor_sleep_until: aukio_sleep_until[..1] = [];
@@ -19,3 +20,7 @@ var aukio_anchor_accept:      aukio_accept[..1]      = [];
 var aukio_anchor_read:        aukio_read[..1]        = [];
 var aukio_anchor_write:       aukio_write[..1]       = [];
 var aukio_anchor_write_all:   aukio_write_all[..1]   = [];
+var aukio_anchor_readable:    aukio_readable[..1]    = [];
+var aukio_anchor_writable:    aukio_writable[..1]    = [];
+var aukio_anchor_resized:     aukio_resized[..1]     = [];
+var aukio_anchor_signal:      aukio_signal[..1]      = [];

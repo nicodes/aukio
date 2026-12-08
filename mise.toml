@@ -39,6 +39,7 @@ run = [
     { task = "test:unit" },
     { task = "test:sim" },
     { task = "test:integration" },
+    { task = "test:timing" },
     { task = "test:security" },
 ]
 
@@ -59,8 +60,12 @@ description = "Run the seeded wake-protocol fuzzer, with the runtime's invariant
 run = "python tools/run_tests.py sim"
 
 [tasks."test:integration"]
-description = "Check a separate package importing Aukio with its own generated platform file"
+description = "Check a separate package importing Aukio with its own generated platform file, and drive a terminal program through a pseudo-terminal (ConPTY on Windows)"
 run = "python tools/run_tests.py integration"
+
+[tasks."test:timing"]
+description = "Check 60 Hz pacing: a ticking task and a poll_once game loop within 1 ms at the 99th percentile (gated on Linux and Windows, reported on macOS)"
+run = "python tools/run_tests.py timing"
 
 [tasks."test:security"]
 description = "Check task-table aborts and that the platform generator rejects unknown operating systems"

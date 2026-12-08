@@ -1,5 +1,6 @@
 // Spawning a coroutine the application's task table has no array for must stop the program, not drop the task.
 import aukio from "../..";
+import platform.aukio;
 
 coro fn known() yield aukio::Waits resume aukio::Event {
     aukio_sleep(1);
