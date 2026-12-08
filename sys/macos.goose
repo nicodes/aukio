@@ -202,6 +202,8 @@ fn resize_signal() -> i32 { return 28; }
 
 // Nothing to prepare for a resize wait: the signal does the work.
 fn resize_begin() {}
+
+// A task stopped waiting for a resize: nothing to release.
 fn resize_end() {}
 
 // ---- waiting ----

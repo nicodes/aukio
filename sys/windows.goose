@@ -92,7 +92,10 @@ fn original_signal_mask(out: u8[128]&) { for i in 128 { out[i] = 0; } }
 
 // File descriptors are a Unix idea: use `watch_console`.
 fn source_add(fd: i64, handle: u64) -> i32 { return 3; }
+// Nothing to arm: there are no watched descriptors on Windows.
 fn source_arm(fd: i64, handle: u64, reading: bool, writing: bool) {}
+
+// Nothing to remove: there are no watched descriptors on Windows.
 fn source_remove(fd: i64) {}
 
 // The console input handle, or -1 when standard input is not a console.
@@ -101,7 +104,9 @@ fn console_handle() -> i64 {
     return console as i64;
 }
 
+// Signals are not supported on Windows yet: waiting for one aborts with that message.
 fn signal_begin(signo: i32) { aukio::detail_require(false, "aukio_signal: signals are not supported on Windows yet"); }
+// A signal wait cannot begin on Windows, so there is none to end.
 fn signal_end(signo: i32) {}
 
 // Windows has no window-size signal; `aukio_resized` watches the console instead.
@@ -109,6 +114,8 @@ fn resize_signal() -> i32 { return 0; }
 
 // A task starts waiting for a resize: remember the size it is judged against.
 fn resize_begin() { last_size = console_size(); }
+
+// A task stopped waiting for a resize: nothing to release.
 fn resize_end() {}
 
 // Reports a resize when the console's size differs from the one last seen.

@@ -16,7 +16,7 @@ FLEET = ARTIFACTS / "fleet"
 
 # name: (repository, tag, commit the tag must point at)
 LIBRARIES = {
-    "loon": ("https://github.com/nicodes/loon.git", "v0.2.0", "8d4fbcdb7260f5e7ffe6948effcb8ec6a3817e17"),
+    "loon": ("https://github.com/nicodes/loon.git", "v0.3.0", "a81237437c8ad9e265cccbb6e5d32b4c7abf053e"),
     "emden": ("https://github.com/nicodes/emden.git", "v0.1.0", "9ba0d35a42292968274e0cdde5f7ad8de95bda50"),
     "riffle": ("https://github.com/nicodes/riffle.git", "v0.3.0", "de5ff4ef3d53ce130cafeb19072b631fe29a6c12"),
 }
@@ -51,6 +51,20 @@ def loon():
     for suite in sorted((target / "tests").glob("*.goose")):
         if suite.stem != skip:
             goose(target, "run", "--debug", f"tests/{suite.name}")
+    if os_name() != "windows":
+        loon_with_aukio(target)
+
+
+def loon_with_aukio(target):
+    """An Aukio program that also uses Loon, with the signal agreement: tests/loon/main.goose imports the clone."""
+    program = ROOT / "tests" / "loon"
+    run([goose_binary(), "run", "tools/gen_platform.goose", "--", str(program), os_name()], cwd=ROOT, env=goose_env())
+    env = dict(goose_env(), MISE_TRUSTED_CONFIG_PATHS=str(FLEET))
+    run([goose_binary(), "run", "tools/gen_platform.goose", "--", str(program), "loon", "loon.terminal"], cwd=target, env=env)
+    done = run([goose_binary(), "run", "--debug", "tests/loon/main.goose"], cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE)
+    want = (ROOT / "tests" / "expected" / "loon.out").read_text(encoding="utf-8")
+    if done.stdout.replace("\r", "") != want:
+        raise SystemExit(f"tests/loon/main.goose printed unexpected output\n--- expected\n{want}--- actual\n{done.stdout}")
 
 
 def emden():
