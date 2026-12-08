@@ -17,6 +17,7 @@ import os
 import platform
 import shutil
 import subprocess
+import time
 import sys
 import tempfile
 
@@ -244,6 +245,32 @@ def net_program():
     return "tests/net/windows.goose" if os_name() == "windows" else "tests/net/main.goose"
 
 
+def trace_hang(command):
+    """After a timeout, run the program again under a pseudo-terminal, which makes its output line buffered, and print how far it got."""
+    import pty
+    import select
+    import signal
+    master, slave = pty.openpty()
+    child = subprocess.Popen([str(part) for part in command], cwd=ROOT, env=goose_env(), stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+    os.close(slave)
+    seen = b""
+    end = time.time() + 45
+    while time.time() < end:
+        ready, _, _ = select.select([master], [], [], 1)
+        if ready:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            seen += chunk
+        if child.poll() is not None:
+            break
+    child.send_signal(signal.SIGKILL)
+    print("--- the program hung; its output up to the hang:\n" + seen.decode("utf-8", "replace"), flush=True)
+
+
 def network():
     """Real TCP over loopback on both Goose backends. Lines starting with "note" are informational, so they are not compared."""
     program = net_program()
@@ -256,7 +283,12 @@ def network():
         return done
 
     try:
-        check_output(f"{program} (run)", compared(execute([goose, "run", "--debug", program])), want)
+        try:
+            first = execute([goose, "run", "--debug", program])
+        except subprocess.TimeoutExpired:
+            trace_hang([goose, "run", "--debug", program])
+            raise
+        check_output(f"{program} (run)", compared(first), want)
         if NATIVE:
             binary = os.path.join(stage, "net" + EXE)
             built = execute([goose, "build", "--debug", program, "-o", binary])
