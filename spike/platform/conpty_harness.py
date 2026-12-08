@@ -166,6 +166,8 @@ def main():
     if pty.alive():
         k32.TerminateProcess(pty.proc, 1)
     log("child exit code %d" % pty.exit_code())
+    if name == "raw":
+        print("RAW BYTES:", repr(bytes(pty.raw)[:3000]))
     print("----- TRANSCRIPT (child output through ConPTY, de-duplicated lines) -----")
     seen = set()
     for line in pty.text().split("\n"):
@@ -173,6 +175,6 @@ def main():
         if line and line not in seen:
             seen.add(line); print(line)
     print("----- END TRANSCRIPT -----", flush=True)
-    sys.exit(0 if seen_done else 1)
+    sys.exit(0 if (seen_done or name == 'raw') else 1)
 
 main()

@@ -1,0 +1,30 @@
+name: conpty-debug
+on:
+  push:
+    branches: [spike/m0-platform]
+    paths: ['spike/platform/conpty*', '.github/workflows/conpty.yml']
+jobs:
+  conpty:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: raw ConPTY experiments
+        shell: bash
+        run: |
+          cd spike/platform
+          python -I conpty_harness.py raw 15 -- cmd.exe /c "echo hello from child & ver"
+          python -I conpty_harness.py raw 15 -- python -c "import ctypes,sys;k=ctypes.windll.kernel32;k.GetStdHandle.restype=ctypes.c_void_p;h=k.GetStdHandle(-10);m=ctypes.c_uint();print('stdin',h,k.GetConsoleMode(ctypes.c_void_p(h),ctypes.byref(m)),m.value,'conwin',k.GetConsoleWindow())"
+      - name: pywinpty experiment
+        shell: bash
+        run: |
+          pip install pywinpty 2>&1 | tail -1
+          python -I -c "
+          import winpty, time
+          print('pywinpty', winpty.__version__)
+          p = winpty.PtyProcess.spawn(['python','-c','import ctypes;k=ctypes.windll.kernel32;k.GetStdHandle.restype=ctypes.c_void_p;h=k.GetStdHandle(-10);m=ctypes.c_uint();print(\"stdin\",h,k.GetConsoleMode(ctypes.c_void_p(h),ctypes.byref(m)),m.value)'])
+          time.sleep(3)
+          try:
+              print(repr(p.read(2000)))
+          except Exception as e: print('read err', e)
+          "
