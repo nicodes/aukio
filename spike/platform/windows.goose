@@ -176,6 +176,19 @@ fn loop_hires(label: const u8[:], tm: u64, tol: i64) {
     st_jitter(label, ts, period, tol);
 }
 
+fn loop_spin(label: const u8[:], tol: i64) {
+    let period: i64 = 16666667;
+    var ts: i64[>..] = [];
+    var next = now_ns();
+    ts.push(next);
+    for k in 600 {
+        next += period;
+        while now_ns() < next { }
+        ts.push(now_ns());
+    }
+    st_jitter(label, ts, period, tol);
+}
+
 fn q2c() {
     print("== Q2c 60 Hz jitter, Windows");
     QueryPerformanceFrequency(g_freq);
@@ -196,6 +209,9 @@ fn q2c() {
         timeEndPeriod(1);
         res_report("after timeEndPeriod(1)");
         loop_hires("windows high-resolution waitable timer, no timeBeginPeriod", hr, 1000000);
+        loop_hires("windows high-resolution waitable timer, no timeBeginPeriod (repeat 2)", hr, 1000000);
+        loop_hires("windows high-resolution waitable timer, no timeBeginPeriod (repeat 3)", hr, 1000000);
+        loop_spin("windows NOISE FLOOR: pure busy-wait on QPC (100% CPU; measures VM scheduling noise only)", 1000000);
     } else { timeEndPeriod(1); }
 }
 
