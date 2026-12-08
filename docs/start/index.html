@@ -120,7 +120,7 @@ hello ada 1
 hello linus 1
 hello ada 2
 results 3 2</pre></figure>
-  <p>The clock is simulated, so the program does not wait 300 milliseconds: <code>aukio::run</code> jumps to each deadline. Add <code>--debug</code> for overflow and tag checks, or <code>goose build</code> for a native executable.</p>
+  <p>The program runs on the real clock and waits about 300 milliseconds, sleeping in the operating system between timers. For tests, <code>aukio_testing::use_sim(seed)</code> swaps in a virtual clock that jumps to each deadline. Add <code>--debug</code> for overflow and tag checks, or <code>goose build</code> for a native executable.</p>
 </section>
 <section>
   <h2 id="check">Check your checkout</h2>
@@ -130,11 +130,11 @@ results 3 2</pre></figure>
 </section>
 <section>
   <h2 id="project">Use Aukio in your own program</h2>
-  <p>There is no release yet, so import Aukio by commit, compile with the Goose commit in <code>goose.pin</code>, and generate the platform file for your program. Replace <code>COMMIT</code> with a commit of <code>nicodes/aukio</code>.</p>
-  <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>main.goose</strong><button type="button" class="copy" data-copy aria-label="Copy imports" hidden></button></div><pre tabindex="0"><code>import aukio from "github.com/nicodes/aukio@COMMIT";
+  <p>Import Aukio by tag, compile with the Goose commit in <code>goose.pin</code> (the <a href="https://github.com/nicodes/aukio/releases/tag/v0.1.0">v0.1.0 release notes</a> name it), and generate the platform file for your program.</p>
+  <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>main.goose</strong><button type="button" class="copy" data-copy aria-label="Copy imports" hidden></button></div><pre tabindex="0"><code>import aukio from "github.com/nicodes/aukio@v0.1.0";
 import platform.aukio;   // generated: see below
 import tasks;            // your coroutines and task table</code></pre></div>
-  <p>From a checkout of that commit, generate <code>platform/aukio.goose</code> in your program's directory, naming your operating system (<code>linux</code>, <code>macos</code> or <code>windows</code>). Add <code>/platform/</code> to your <code>.gitignore</code> and run the generator from your setup task.</p>
+  <p>From a checkout of that tag, generate <code>platform/aukio.goose</code> in your program's directory, naming your operating system (<code>linux</code>, <code>macos</code> or <code>windows</code>). Add <code>/platform/</code> to your <code>.gitignore</code> and run the generator from your setup task.</p>
   <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>goose run tools/gen_platform.goose -- /path/to/your/program linux</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
   <p>Programs that only declare coroutines and test headlessly, without importing <code>platform.aukio</code>, need no platform file. If the file is missing, Goose stops with <a href="../commands/#missing-platform">cannot find the module platform.aukio</a>.</p>
 </section>
