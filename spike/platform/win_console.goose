@@ -163,8 +163,19 @@ fn main() {
         let n5 = drain(h);
         summary();
         print("  drained ", n5, " records (focus=", c_focus, ")");
+        // CSI I then CSI O are sent 0.3 s apart: keep waiting and draining until the console is quiet for 700 ms
+        var more = 0;
+        loop {
+            let rq = WaitForSingleObject(h, 700);
+            if rq != 0 { break; }
+            more += 1;
+            drain(h);
+        }
+        summary();
+        print("  additional wakes while draining the focus-out record: ", more);
+        check("2a focus-in and focus-out records both arrive as console records (focus=2)", c_focus == 2);
         let it5 = spin_loop(h, 1000, 100);
-        check("2a after draining focus/other records, no spin", it5 >= 8 && it5 <= 11);
+        check("2a after draining all focus records, no spin (~10 iterations in 1 s)", it5 >= 8 && it5 <= 11);
     } else {
         print("INFO ConPTY produced no console record from CSI I / CSI O in this setup");
     }
