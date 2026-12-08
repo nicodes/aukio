@@ -244,8 +244,8 @@ fn phase_reset() {
     aukio::close_listener(listener);
 }
 
-// Descriptor exhaustion: with no descriptor free, accept reports TooManyFiles and keeps the connection queued; once a
-// descriptor is free again, the same connection is accepted.
+// Descriptor exhaustion: with no descriptor free, accept reports TooManyFiles and leaves the connection queued on Linux (macOS may drop it); once a
+// descriptor is free again, a connection is accepted.
 coro fn exhaust_server(l: aukio::TcpListener, soft: u64) yield aukio::Waits resume aukio::Event {
     aukio_sleep(20);
     var lim = Rlimit { 0, 0 };
@@ -276,8 +276,15 @@ coro fn exhaust_client(port: u16) yield aukio::Waits resume aukio::Event {
     var stream = o.stream;
     let c = aukio_connect(stream, aukio::localhost_v4(port));
     guard c == aukio::Err.Ok else { aukio::close(stream); return; }
+    // Linux keeps a connection that accept could not take; macOS may drop it. A second connection, made after the
+    // server has its descriptors back, makes the test the same on both: the server accepts one or the other.
+    aukio_sleep(60);
+    let o2 = aukio::tcp_socket();
+    var stream2 = o2.stream;
+    let c2 = aukio_connect(stream2, aukio::localhost_v4(port));
     aukio_sleep(100);
     aukio::close(stream);
+    aukio::close(stream2);
 }
 
 fn phase_exhaust() {

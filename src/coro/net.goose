@@ -9,7 +9,7 @@ import src.sim.net;
 import src.coro.leaves;
 
 // Waits for a connection on `listener`. `Err.Ok` with the new stream; `Err.TooManyFiles` when the process or the system
-// is out of descriptors or memory, in which case the connection stays queued and the caller should back off (for example
+// is out of descriptors or memory, in which case the connection stays queued on Linux (macOS may drop it) and the caller should back off (for example
 // `aukio_sleep(50)`) before accepting again, since the listener stays readable and a retry would spin; `Err.Again` when
 // a connection was dropped before accept and the budget ran out (try again). A connection aborted before accept is
 // skipped. Only one task may wait on a listener at a time: to spread connections over tasks, hand the streams over a
