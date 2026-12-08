@@ -60,7 +60,12 @@ class Terminal:
                 except OSError:
                     chunk = b""
                 if not chunk:
-                    raise AssertionError(f"the program ended while waiting for {text!r}; output:\n{self.output}")
+                    try:
+                        _, status = os.waitpid(self.pid, 0)
+                        how = f"exit status {os.waitstatus_to_exitcode(status)}"
+                    except OSError:
+                        how = "unknown status"
+                    raise AssertionError(f"the program ended ({how}) while waiting for {text!r}; output:\n{self.output}")
                 self.output += chunk.decode("utf-8", "replace").replace("\r\n", "\n")
 
     def send(self, data):
@@ -110,7 +115,7 @@ def main(argv):
     term.resize(40, 120)
     term.expect("resized 2")
     os.kill(term.pid, signal.SIGINT)
-    term.expect("interrupt 1 blocked now false user1 blocked true")
+    term.expect("interrupt 1 blocked now true user1 blocked true")
     os.kill(term.pid, signal.SIGUSR1)
     term.expect("user1 Err.Ok still blocked true")
     term.send(b"q")

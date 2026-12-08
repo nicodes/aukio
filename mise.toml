@@ -74,3 +74,7 @@ run = "python tools/run_tests.py security"
 [tasks."test:fleet"]
 description = "Build Loon, Emden and Riffle (with audio) at their pinned release tags against this repository's pinned Goose (needs the network and a C compiler)"
 run = "python tools/fleet.py"
+
+[tasks.bench]
+description = "Build the resume-cost benchmark in release mode and print what one resume costs against frame size and combinator nesting (needs a C compiler)"
+run = "python tools/bench.py"

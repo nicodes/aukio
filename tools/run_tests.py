@@ -42,6 +42,7 @@ UNIT = [
     ("tests/unit/sim.goose", [], "unit_sim.out"),
     ("tests/unit/wake.goose", [], "unit_wake.out"),
     ("tests/real/timers.goose", [], "real_timers.out"),
+    ("bench/resume/main.goose", ["check"], "resume_bench.out"),
 ]
 # (program, text the abort must print)
 SIM = [
@@ -140,11 +141,12 @@ def programs():
 def check():
     """`goose check` every program (draft 36: the package entry itself is not checked, the programs that import it are)."""
     goose = goose_binary()
-    for program in programs():
+    # The benchmark's frames are deliberately larger than the budget, so it is type-checked but not budgeted.
+    for program in programs() + ["bench/resume/main.goose"]:
         done = execute([goose, "check", program])
         if done.returncode != 0:
             raise AssertionError(f"{program} does not type-check\n{done.stdout}{done.stderr}")
-    print(f"ok {len(programs())} programs type-check")
+    print(f"ok {len(programs()) + 1} programs type-check")
     sys.path.insert(0, str(ROOT / "tools"))
     import frames
     frames.report(programs())

@@ -46,7 +46,10 @@ var data_off: i64 = 4;
 // The deadline the timerfd is armed for, 0 when it is disarmed.
 var armed_for: i64 = 0;
 // The signals a task waits for now, as the kernel's signal mask (bit signo - 1).
-var wanted:     u64      = 0;
+var wanted: u64 = 0;
+// Signals whose wait ended but that stay blocked until the next wait, so one that arrives while a task is between two
+// waits stays pending for the next instead of being lost to the default action.
+var released:   u64      = 0;
 var events_buf: u8[1024] = [0; 1024];
 var info_buf:   u8[128]  = [0; 128];
 var mask_buf:   u8[128]  = [0; 128];
@@ -166,6 +169,7 @@ fn update_signalfd() {
 // A task starts waiting for `signo`: block it so it stays pending for the signalfd instead of acting, and report it.
 fn signal_begin(signo: i32) {
     wanted = wanted | signal_bit(signo);
+    released = released & ~signal_bit(signo);
     put64mask(mask_buf, signal_bit(signo));
     sigprocmask(0, mask_buf, info_buf);
     update_signalfd();
@@ -175,10 +179,17 @@ fn signal_begin(signo: i32) {
 fn signal_end(signo: i32) {
     wanted = wanted & ~signal_bit(signo);
     update_signalfd();
-    if original & signal_bit(signo) == 0 {
-        put64mask(mask_buf, signal_bit(signo));
-        sigprocmask(1, mask_buf, info_buf);
-    }
+    released = released | signal_bit(signo);
+}
+
+// Unblocks the signals whose wait ended and that nothing waits for again, except those the process had blocked to
+// begin with. Called as a wait starts.
+fn settle_signals() {
+    let free = released & ~wanted & ~original;
+    released = 0;
+    if free == 0 { return; }
+    put64mask(mask_buf, free);
+    sigprocmask(1, mask_buf, info_buf);
 }
 
 // The window-size signal reports a resize.
@@ -202,6 +213,7 @@ fn arm_timer(until: i64) {
 // Waits until the clock reads `until` (an absolute reading of `clock_ns`; any reading in the past polls without
 // waiting; NO_DEADLINE waits for ever) or until a descriptor or signal reports something, and reports what it found.
 fn wait(until: i64) {
+    settle_signals();
     var timeout: i32 = -1;
     if until != aukio::NO_DEADLINE && until <= clock_ns() {
         timeout = 0;

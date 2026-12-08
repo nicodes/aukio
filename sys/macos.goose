@@ -40,7 +40,10 @@ let EV_ERROR:      i64 = 16384;
 
 var kq: i32 = -1;
 // The signals a task waits for now, as the kernel's signal mask (bit signo - 1; macOS uses the low 32 bits).
-var wanted:     u64      = 0;
+var wanted: u64 = 0;
+// Signals whose wait ended but that stay blocked until the next wait, so one that arrives while a task is between two
+// waits stays pending for the next instead of being lost to the default action.
+var released:   u64      = 0;
 var original:   u64      = 0;
 var events_buf: u8[2048] = [0; 2048];
 var change_buf: u8[64]   = [0; 64];
@@ -141,6 +144,7 @@ fn signal_bit(signo: i32) -> u64 { return (1 as u64) << ((signo - 1) as u64); }
 // records every delivery attempt, blocked or not.
 fn signal_begin(signo: i32) {
     wanted = wanted | signal_bit(signo);
+    released = released & ~signal_bit(signo);
     put64mask(mask_buf, signal_bit(signo));
     sigprocmask(1, mask_buf, old_buf);
     put_change(0, signo as u64, EVFILT_SIGNAL, EV_ADD | EV_CLEAR, 0);
@@ -152,10 +156,17 @@ fn signal_end(signo: i32) {
     wanted = wanted & ~signal_bit(signo);
     put_change(0, signo as u64, EVFILT_SIGNAL, EV_DELETE, 0);
     apply(1);
-    if original & signal_bit(signo) == 0 {
-        put64mask(mask_buf, signal_bit(signo));
-        sigprocmask(2, mask_buf, old_buf);
-    }
+    released = released | signal_bit(signo);
+}
+
+// Unblocks the signals whose wait ended and that nothing waits for again, except those the process had blocked to
+// begin with. Called as a wait starts.
+fn settle_signals() {
+    let free = released & ~wanted & ~original;
+    released = 0;
+    if free == 0 { return; }
+    put64mask(mask_buf, free);
+    sigprocmask(2, mask_buf, old_buf);
 }
 
 // The window-size signal reports a resize.
@@ -171,6 +182,7 @@ fn resize_end() {}
 // waiting; NO_DEADLINE waits for ever) or until a descriptor or signal reports something, and reports what it found.
 // `kevent` takes its timeout as a `timespec`, so the wait ends on the nanosecond.
 fn wait(until: i64) {
+    settle_signals();
     var n: i32 = 0;
     if until == aukio::NO_DEADLINE {
         n = kevent_forever(kq, 0, 0, events_buf, 64, 0);
