@@ -67,6 +67,8 @@ class Pty:
         assert k32.UpdateProcThreadAttribute(self.attr, 0, 0x20016, self.hpc, ctypes.sizeof(H), None, None), ctypes.get_last_error()
         si = STARTUPINFOEXW()
         si.StartupInfo.cb = ctypes.sizeof(STARTUPINFOEXW)
+        # without USESTDHANDLES the child inherits the parent's redirected std handles instead of the pseudoconsole
+        si.StartupInfo.dwFlags = 0x100
         si.lpAttributeList = ctypes.addressof(self.attr)
         pi = PROCESS_INFORMATION()
         buf = ctypes.create_unicode_buffer(cmdline)

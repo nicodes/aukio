@@ -13,7 +13,6 @@ jobs:
         shell: bash
         run: |
           cd spike/platform
-          python -I conpty_harness.py raw 15 -- cmd.exe /c "echo hello from child & ver"
           python -I conpty_harness.py raw 15 -- python -c "import ctypes,sys;k=ctypes.windll.kernel32;k.GetStdHandle.restype=ctypes.c_void_p;h=k.GetStdHandle(-10);m=ctypes.c_uint();print('stdin',h,k.GetConsoleMode(ctypes.c_void_p(h),ctypes.byref(m)),m.value,'conwin',k.GetConsoleWindow())"
       - name: pywinpty experiment
         shell: bash
