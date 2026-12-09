@@ -371,6 +371,21 @@ echoed 13 bytes</pre></figure>
   <p>Linux registers each socket once, edge triggered (<code>EPOLLET</code>), and macOS does the same with <code>EV_CLEAR</code>. A call tries the system call only when the cached readiness says it can succeed, so an echo round trip costs one read and one write. Writes never raise <code>SIGPIPE</code> (<code>MSG_NOSIGNAL</code> on Linux, <code>SO_NOSIGPIPE</code> on macOS, and the signal is ignored when the backend starts). Listeners reuse their address, so a restarted server does not wait out old connections; pass <code>reuse_port</code> to <code>aukio::tcp_listen</code> to let several listeners share a port. macOS has no <code>accept4</code> or <code>SOCK_NONBLOCK</code>, so Aukio sets the flags with <code>fcntl</code> and checks at start-up that they took. On macOS, a connection can take a moment to appear at <code>accept</code> after a local <code>connect</code> returns; <code>aukio_accept</code> waits for it. Windows reports <code>aukio::Err.Unsupported</code> from <code>aukio::tcp_listen</code> and <code>aukio::tcp_socket</code> for now.</p>
   <h3 id="measured">How it compares with Tokio</h3>
   <p>The comparison is a measurement and not a gate. <code>python tools/bench_echo.py</code> builds <code>bench/echo</code> and a Tokio current-thread echo server, drives both with the same open-loop load generator (its latencies are measured from each request's intended send time, so a slow server is charged for the delay), and prints round-trip times, latency against request rate, CPU per request and memory with many idle connections. Run it on a quiet machine of your own; the numbers depend on it. Results from the maintainers' machine are in the <a href="https://github.com/nicodes/aukio/releases/tag/v0.2.0">v0.2.0 release notes</a>.</p>
+  <p><code>python tools/bench_micro.py</code> compares the runtime itself with Tokio's current-thread runtime on spawn and join, channels, wake latency, timers and idle task memory, running the programs interleaved and printing medians with the spread. December 9, 2026, Aukio v0.3.0, Linux under WSL2 on a machine shared with other jobs; compare rows, not absolute values.</p>
+  <div class="table-scroll"><table>
+    <thead><tr><th>Workload (ns per operation unless stated)</th><th>Aukio</th><th>Tokio</th></tr></thead>
+    <tbody>
+      <tr><td>spawn and join, one at a time</td><td>213</td><td>492</td></tr>
+      <tr><td>spawn and join, batches of 1,000</td><td>254</td><td>192</td></tr>
+      <tr><td>channel send and receive</td><td>14</td><td>71</td></tr>
+      <tr><td>Notify ping-pong round trip</td><td>227</td><td>443</td></tr>
+      <tr><td>100,000 timers armed in one millisecond: arm / fire</td><td>107 / 60</td><td>520 / 305</td></tr>
+      <tr><td>1,000,000 timers armed in one millisecond: arm / fire</td><td>104 / 74</td><td>559 / 248</td></tr>
+      <tr><td>100,000 timers spread over 5 s, CPU in all</td><td>1,410 ms</td><td>270 ms</td></tr>
+      <tr><td>idle sleeping task, bytes</td><td>156</td><td>392</td></tr>
+    </tbody>
+  </table></div>
+  <p>Aukio arms the operating system's timer for the exact earliest deadline, so timers spread over time cost more CPU than Tokio's millisecond-rounded wakeups; the wait ends on the dot, which is what simulations and game loops want. <code>aukio_wait_readable</code> lets a server wait for a connection's first byte without holding a read buffer.</p>
   <h3 id="from-tokio">Coming from Tokio</h3>
   <div class="table-scroll"><table>
     <thead><tr><th>Tokio</th><th>Aukio</th></tr></thead>
