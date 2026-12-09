@@ -130,8 +130,8 @@ results 3 2</pre></figure>
 </section>
 <section>
   <h2 id="project">Use Aukio in your own program</h2>
-  <p>Import Aukio by tag, compile with the Goose commit in <code>goose.pin</code> (the <a href="https://github.com/nicodes/aukio/releases/tag/v0.2.0">v0.2.0 release notes</a> name it), and generate the platform file for your program.</p>
-  <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>main.goose</strong><button type="button" class="copy" data-copy aria-label="Copy imports" hidden></button></div><pre tabindex="0"><code>import aukio from "github.com/nicodes/aukio@v0.2.0";
+  <p>Import Aukio by tag, compile with the Goose commit in <code>goose.pin</code> (the <a href="https://github.com/nicodes/aukio/releases/tag/v0.2.2">v0.2.2 release notes</a> name it), and generate the platform file for your program.</p>
+  <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>main.goose</strong><button type="button" class="copy" data-copy aria-label="Copy imports" hidden></button></div><pre tabindex="0"><code>import aukio from "github.com/nicodes/aukio@v0.2.2";
 import platform.aukio;   // generated: see below
 import tasks;            // your coroutines and task table</code></pre></div>
   <p>From a checkout of that tag, generate <code>platform/aukio.goose</code> in your program's directory, naming your operating system (<code>linux</code>, <code>macos</code> or <code>windows</code>). Add <code>/platform/</code> to your <code>.gitignore</code> and run the generator from your setup task.</p>
