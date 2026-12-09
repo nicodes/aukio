@@ -1,9 +1,9 @@
-"""Build Loon, Emden and Riffle against Aukio's pinned Goose, so a pin bump that breaks a sibling library is caught here.
+"""Build Loon, Emden and Gabble against Aukio's pinned Goose, so a pin bump that breaks a sibling library is caught here.
 
 Each library is cloned at a release tag whose commit is pinned below, into .artifacts/fleet, and its own checks run
 with the Goose on the PATH (the one tools/setup_goose.py built from goose.pin). The libraries target the Goose
 release in their own Mise files; this proves they still compile and pass at Aukio's pin. Needs the network and a C
-compiler (Riffle's playback and synthesis tests build the SDL audio package). Not part of `mise run test`.
+compiler (Gabble's playback and synthesis tests build the SDL audio package). Not part of `mise run test`.
 """
 
 import shutil
@@ -18,7 +18,7 @@ FLEET = ARTIFACTS / "fleet"
 LIBRARIES = {
     "loon": ("https://github.com/nicodes/loon.git", "v0.3.0", "a81237437c8ad9e265cccbb6e5d32b4c7abf053e"),
     "emden": ("https://github.com/nicodes/emden.git", "v0.1.0", "9ba0d35a42292968274e0cdde5f7ad8de95bda50"),
-    "riffle": ("https://github.com/nicodes/riffle.git", "v0.3.0", "de5ff4ef3d53ce130cafeb19072b631fe29a6c12"),
+    "gabble": ("https://github.com/nicodes/gabble.git", "v0.4.0", "2a2d997806d7ea6ee7b236870d7e872cf43b2d8d"),
 }
 
 
@@ -79,15 +79,15 @@ def emden():
         raise SystemExit("emden's grid replay differs from its recording")
 
 
-def riffle():
-    target = fetch("riffle")
-    for entry in ("riffle.goose", "playback.goose", "synth.goose"):
+def gabble():
+    target = fetch("gabble")
+    for entry in ("gabble.goose", "playback.goose", "synth.goose"):
         goose(target, "check", entry)
     for suite in ("codec", "formats", "playback", "synth", "security"):
         goose(target, "run", "--debug", f"tests/{suite}.goose")
 
 
-STEPS = {"loon": loon, "emden": emden, "riffle": riffle}
+STEPS = {"loon": loon, "emden": emden, "gabble": gabble}
 
 
 def main(argv):

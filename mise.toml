@@ -72,7 +72,7 @@ description = "Check task-table aborts and that the platform generator rejects u
 run = "python tools/run_tests.py security"
 
 [tasks."test:fleet"]
-description = "Build Loon, Emden and Riffle (with audio) at their pinned release tags against this repository's pinned Goose (needs the network and a C compiler)"
+description = "Build Loon, Emden and Gabble (with audio) at their pinned release tags against this repository's pinned Goose (needs the network and a C compiler)"
 run = "python tools/fleet.py"
 
 [tasks.bench]
