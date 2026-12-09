@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, and a deterministic simulation backend.">
+  <meta name="theme-color" content="#101419">
+  <meta property="og:title" content="Benchmarks · Aukio">
+  <meta property="og:description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, and a deterministic simulation backend.">
+
+  <title>Benchmarks · Aukio</title>
+  <link rel="canonical" href="https://nicodes.github.io/aukio/benchmarks/">
+
+  <link rel="stylesheet" href="../assets/site.css">
+  <script src="../assets/site.js" defer></script>
+
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="masthead">
+    <div class="wrap masthead-inner">
+      <a class="brand" href="../" aria-label="Aukio home"><span class="brand-icon" aria-hidden="true">A</span>Aukio</a>
+      <nav class="navigation" aria-label="Main navigation"><a href="../start/">Quickstart</a><a href="../guide/">Guides</a><a href="../api/">API</a><a href="../benchmarks/" aria-current="page">Benchmarks</a><a href="../commands/">Commands</a><a href="https://github.com/nicodes/aukio">GitHub</a></nav>
+    </div>
+  </header>
+  <main id="main">
+<div class="docs-layout wrap">
+  <aside class="on-page">
+    <nav aria-label="On this page">
+      <a href="#method">Methodology</a>
+      <a href="#rerun">How to rerun</a>
+      <a href="#micro">Runtime microbenchmarks</a>
+      <a href="#echo">Echo server</a>
+      <a href="#verdict">Where Aukio is ahead, level or behind</a>
+    </nav>
+  </aside>
+  <article class="article">
+    <h1 class="visually-hidden">Benchmarks</h1>
+<style>
+/* Aukio site-local styles. The shared theme files stay untouched. */
+.article table { width: 100%; border-collapse: collapse; margin: 1.1rem 0; font-size: .94rem; }
+.article th, .article td { text-align: left; vertical-align: top; padding: .6rem .75rem; border-bottom: 1px solid var(--line); }
+.article th { color: var(--text); background: var(--raised); font-weight: 650; }
+.article td { color: var(--muted); background: var(--panel); }
+.article td code, .article th code, .article li code, .article dd code, .article dt code {
+  color: var(--text); background: var(--raised); border-radius: .2em; padding: .1em .25em; font-size: .92em;
+}
+.article .table-scroll { overflow-x: auto; }
+.article ul, .article ol { color: var(--muted); max-width: 75ch; padding-left: 1.3rem; }
+.article li + li { margin-top: .35rem; }
+.article h3 { margin-top: 1.8rem; margin-bottom: .75rem; font-size: clamp(1.3rem, 2vw, 1.65rem); letter-spacing: -.025em; }
+.article section > h3:first-of-type { margin-top: 1.4rem; }
+.article dl { max-width: 75ch; }
+.article dt { margin-top: .85rem; color: var(--text); font-weight: 650; }
+.article dd { margin: .2rem 0 0; color: var(--muted); }
+.article .api-map { max-width: none; }
+.article .api-map dt { margin-top: 0; }
+.article .api-map dd a { color: inherit; }
+.api-entry { margin: 1rem 0; border: 1px solid var(--line); border-radius: .65rem; background: var(--panel); overflow: hidden; scroll-margin-top: 6rem; }
+.api-entry:target { border-color: var(--mint); }
+.api-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .7rem; padding: .55rem .9rem; background: var(--raised); font: 650 .95rem/1.4 var(--mono); }
+.api-head a:not(.api-source) { color: var(--text); text-decoration: none; }
+.api-kind { color: var(--lavender); font-weight: 500; }
+.api-source { margin-left: auto; font-weight: 400; font-size: .8rem; color: var(--muted); }
+.api-entry pre { overflow-x: auto; padding: .8rem .9rem; font: .88rem/1.6 var(--mono); border-bottom: 1px solid var(--line); }
+.api-entry p { padding: .75rem .9rem; max-width: none; }
+.sound-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: .8rem; margin: 1.1rem 0; }
+.sound { padding: .8rem .9rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--panel); }
+.sound strong { display: block; color: var(--text); margin-bottom: .1rem; }
+.sound span { display: block; color: var(--muted); font-size: .88rem; margin-bottom: .55rem; }
+.sound audio { width: 100%; height: 2.4rem; }
+.home-body { padding-block: 1rem 4rem; }
+.home-body > section + section { margin-top: 3rem; padding-top: 2.4rem; border-top: 1px solid var(--line); }
+.home-body h2 { margin-bottom: .9rem; font-size: clamp(1.7rem, 3vw, 2.28rem); letter-spacing: -.044em; }
+.home-body p { max-width: 75ch; color: var(--muted); }
+.home-body p + p { margin-top: .85rem; }
+.home-body p code, .home-body dd code { color: var(--text); background: var(--raised); border-radius: .2em; padding: .1em .25em; font-size: .92em; }
+</style>
+<section>
+  <h2 id="method">Methodology</h2>
+  <p>Every number on this page comes from <code>mise run bench</code>, which writes <code>benchmarks/results/&lt;date&gt;-v&lt;version&gt;.json</code> in the repository (machine, operating system, kernel, compilers, reference versions, commit, pinning, raw runs, medians and spread). This page is generated from the newest of those files.</p>
+  <div class="table-scroll"><table><tbody><tr><th scope="row">Date</th><td>2026-12-09</td></tr><tr><th scope="row">Measured release</th><td>Aukio v0.4.0 (commit 3ebb23e1ad)</td></tr><tr><th scope="row">Machine</th><td>x86_64</td></tr><tr><th scope="row">Operating system</th><td>Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.43 (kernel 6.18.58.1-microsoft-standard-WSL2)</td></tr><tr><th scope="row">Pinning</th><td><code>taskset: microbenchmarks on core 0; echo server on core 0, load generator on cores 1-4 (CPUs 0-9 reserved for the run)</code></td></tr><tr><th scope="row">Compilers</th><td>cargo 1.94.0 (85eff7c80 2026-01-15); clang version 20.1.2 (https://github.com/ziglang/zig-bootstrap 7ef74e656cf8ddbd6bf891a8475892aa1afa6891)</td></tr><tr><th scope="row">Build flags</th><td>Goose C through `cc -target x86_64-linux-gnu -mcpu=x86_64`; Rust RUSTFLAGS=&#x27;&#x27;</td></tr><tr><th scope="row">Reference</th><td>tokio name = &quot;tokio&quot; version = &quot;1.54.1&quot;</td></tr></tbody></table></div><p>Source file: <code>benchmarks/results/2026-12-09-v0.4.0.json</code>.</p>
+  <p>Rules of the comparison: both sides compile for the generic x86-64 target (Goose's generated C with <code>-march=x86-64</code>, Rust at its default target; the build flags are in the table above, and the C compiler is Zig's, which spells the flag <code>-mcpu=x86_64</code>). Processes are pinned with <code>taskset</code>; the programs run interleaved inside every round; each cell is the median of at least five runs (three for the one-million-timer rows) and the parentheses give the minimum and maximum. The reference is Tokio's current-thread runtime, with programs of the same shape in <code>benchmarks/reference</code> (Rust, locked by <code>Cargo.lock</code>, development only). The machine is a laptop-class CPU under WSL2, where a system call costs about four microseconds and a clock read about 180 cycles, so system-call-heavy rows favour the side that makes fewer calls.</p>
+  <p>Each benchmark: <em>resume</em> prints what one coroutine resume costs against frame size and combinator nesting (no reference); <em>micro</em> runs spawn and join, a channel, a notify ping-pong, timers and the memory of an idle task on both runtimes; <em>echo</em> runs an echo server against Tokio's under an open-loop load generator, whose latencies count from each request's intended send time.</p>
+  <h2 id="rerun">How to rerun</h2>
+  <p>On Linux, with Cargo and a C compiler, from a checkout: <code>mise run bench</code> runs all three and writes the results file; <code>mise run bench -- micro</code> (or <code>resume</code>, <code>echo</code>) runs one. It is never part of <code>mise run test</code>. Set <code>AUKIO_BENCH_CORES</code>, <code>AUKIO_BENCH_SERVER_CORE</code> and <code>AUKIO_BENCH_LOAD_CORES</code> to choose the cores. Never run it on a shared runner, and compare rows rather than absolute values across machines.</p>
+</section>
+<section>
+  <h2 id="micro">Runtime microbenchmarks</h2>
+  <p>Median (minimum-maximum) in nanoseconds per operation, per timer or in bytes, except the spread-timer row, which is the CPU time of the whole run in milliseconds.</p>
+  <div class="table-scroll"><table><thead><tr><th>Benchmark</th><th>Aukio</th><th>Tokio</th><th>Tokio / Aukio</th></tr></thead><tbody><tr><td>spawn+join, batches of 1000 (ns/op)</td><td>42 (42-46)</td><td>120 (120-122)</td><td>2.9x</td></tr><tr><td>spawn+join, one at a time (ns/op)</td><td>53 (53-57)</td><td>331 (330-337)</td><td>6.2x</td></tr><tr><td>channel(64) send+recv (ns/msg)</td><td>6 (6-6)</td><td>49 (49-64)</td><td>8.2x</td></tr><tr><td>Notify ping-pong round trip (ns)</td><td>58 (57-58)</td><td>301 (299-305)</td><td>5.2x</td></tr><tr><td>timers, 10000 armed in 1 ms: arm (ns/timer)</td><td>79 (66-99)</td><td>386 (310-527)</td><td>4.9x</td></tr><tr><td>timers, 10000 armed in 1 ms: fire (ns/timer)</td><td>134 (100-221)</td><td>441 (320-475)</td><td>3.3x</td></tr><tr><td>timers, 100000 armed in 1 ms: arm (ns/timer)</td><td>83 (66-103)</td><td>346 (326-460)</td><td>4.2x</td></tr><tr><td>timers, 100000 armed in 1 ms: fire (ns/timer)</td><td>56 (53-66)</td><td>231 (198-309)</td><td>4.1x</td></tr><tr><td>timers, 1000000 armed in 1 ms: arm (ns/timer)</td><td>79 (71-80)</td><td>396 (395-529)</td><td>5.0x</td></tr><tr><td>timers, 1000000 armed in 1 ms: fire (ns/timer)</td><td>53 (53-56)</td><td>212 (199-224)</td><td>4.0x</td></tr><tr><td>timers, 100000 spread over 5 s: CPU seconds in all</td><td>630 (600-660)</td><td>200 (190-220)</td><td>0.3x</td></tr><tr><td>idle sleeping task, 10000 tasks (bytes each)</td><td>155 (154-156)</td><td>395 (392-396)</td><td>2.5x</td></tr><tr><td>idle sleeping task, 100000 tasks (bytes each)</td><td>156 (156-156)</td><td>391 (391-392)</td><td>2.5x</td></tr><tr><td>idle sleeping task, 1000000 tasks (bytes each)</td><td>156 (156-156)</td><td>392 (392-392)</td><td>2.5x</td></tr></tbody></table></div>
+</section>
+<section>
+  <h2 id="echo">Echo server</h2>
+  <p>Round-trip latency of 64-byte messages over many connections at a ladder of request rates, the median of the runs. The load generator is the same program for both servers.</p>
+  <div class="table-scroll"><table><thead><tr><th>Request rate</th><th>Aukio p50 (us)</th><th>Aukio p99 (us)</th><th>Tokio p50 (us)</th><th>Tokio p99 (us)</th></tr></thead><tbody><tr><td>25,000/s</td><td>52</td><td>130</td><td>58</td><td>212</td></tr><tr><td>50,000/s</td><td>50</td><td>267</td><td>50</td><td>236</td></tr><tr><td>75,000/s</td><td>52</td><td>324</td><td>52</td><td>349</td></tr><tr><td>100,000/s</td><td>59</td><td>428</td><td>55</td><td>232</td></tr><tr><td>125,000/s</td><td>68</td><td>542</td><td>79</td><td>587</td></tr><tr><td>150,000/s</td><td>312</td><td>824</td><td>291</td><td>758</td></tr><tr><td>200,000/s</td><td>270</td><td>787</td><td>257</td><td>770</td></tr><tr><td>250,000/s</td><td>266</td><td>657</td><td>269</td><td>603</td></tr><tr><td>Aukio: one connection round trip p50 (us), server CPU per request (us)</td><td colspan="4">144 us, 7.71 us</td></tr><tr><td>Tokio: one connection round trip p50 (us), server CPU per request (us)</td><td colspan="4">126 us, 7.86 us</td></tr></tbody></table></div>
+</section>
+<section>
+  <h2 id="verdict">Where Aukio is ahead, level or behind</h2>
+  <p>Read after reading the reference sources (Tokio 1.54.1's timer wheel and driver, mio's epoll selector) rather than only the numbers.</p>
+  <div class="table-scroll"><table>
+    <thead><tr><th>Metric</th><th>Verdict</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td>Spawn and join, batches and one at a time</td><td>Ahead, 3 to 6 times</td><td>A task is a slot in a typed table that the program declares, so a spawn writes a frame into an array. Tokio allocates a task (header, scheduler state, waker vtable, join state) on the heap for every spawn and frees it on completion. The price is paid elsewhere: Aukio needs the task kinds listed up front.</td></tr>
+      <tr><td>Channel send and receive, notify ping-pong</td><td>Ahead, 5 to 8 times</td><td>A single-threaded channel is a ring and a wake is a table lookup. Tokio's channels and wakers are built for several threads (atomics, a mutex-protected waker list), and the reference pays for that although the runtime runs on one.</td></tr>
+      <tr><td>Arming and firing timers armed on one millisecond</td><td>Ahead, about 4 times</td><td>Both use a hierarchical wheel of six levels of 64 slots. Aukio keeps the earliest deadline per slot and fires a crowded slot in one pass; Tokio's entries are heap objects linked through a lock.</td></tr>
+      <tr><td>CPU time of 100,000 timers spread over five seconds</td><td>Behind, about 3 times at the default</td><td>Tokio rounds every deadline up to a whole millisecond and the driver sleeps in <code>epoll_wait</code> with a millisecond timeout, so timers that fall in the same millisecond wake the process once. Aukio's default wakes at the exact nanosecond, one system call per distinct deadline, and a system call costs four microseconds here. <code>aukio::set_timer_slack</code> gives Aukio the same coalescing: with a slack of one millisecond the same run measured 149 to 194 ms during the pass-2 work, below Tokio's. It is opt-in because it delays timers by up to the slack, which a 60 Hz game loop does not want.</td></tr>
+      <tr><td>Echo latency and CPU per request</td><td>Level</td><td>The echo path is one <code>recvfrom</code> and one <code>sendto</code> in both, dominated by the kernel. Medians are within a few microseconds at most rates and CPU per request is within two percent. Aukio's p99 is lower at 25,000 to 75,000 requests per second and higher at 100,000 (428 against 232 microseconds in this run), so there is no consistent winner.</td></tr>
+      <tr><td>One connection round trip</td><td>Slightly behind, about 14 percent</td><td>Both make one system call per wait (<code>epoll_pwait2</code> against mio's <code>epoll_wait</code>); the remaining difference is Aukio's per-wait bookkeeping, which this pass did not reduce further.</td></tr>
+      <tr><td>Memory per idle task</td><td>Ahead, about 2.5 times</td><td>156 bytes against Tokio's roughly 390: a frame in a table against a heap allocation with its header.</td></tr>
+      <tr><td>Memory per idle connection</td><td>Ahead, 10 to 27 percent</td><td>Both are dominated by the kernel's socket buffers and the 4096-byte read buffer each connection holds; Aukio's table slot is smaller than Tokio's per-connection task and I/O registration.</td></tr>
+    </tbody>
+  </table></div>
+  <p>Not measured: the accept rate (the Linux kernel on WSL2 dominates it), multi-threaded Tokio (Aukio is single-threaded by design until v0.5), and macOS and Windows.</p>
+</section>
+
+  </article>
+</div>
+  </main>
+</body>
+</html>

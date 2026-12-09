@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 93db9a452417a2bdbad9ca86888b07f567c225d65b38dc85d23565493c716aad -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: c0c116711551b1f5a3219d8d77b636f3b44ca812ef20b2fb2311cd9aa8f99d14 -->
 
 # Aukio
 
@@ -78,5 +78,4 @@ Spawn tasks with `aukio::spawn(tasks, greet { "ada", 3 })`, drive them with `auk
 | `mise run build` | Builds every example natively, in release and debug, and checks what it prints. |
 | `mise run test` | Runs `test:lint`, `test:unit`, `test:sim`, `test:integration`, `test:timing` and `test:security`. |
 | `mise run test:timing` | The 60 Hz pacing test on the real clock (needs a C compiler; CI runs it on every system). |
-| `mise run bench` | Prints what one resume costs against frame size and combinator nesting (needs a C compiler). |
-| `python tools/bench_echo.py` | Measures Aukio's echo server against a Tokio one on this machine (Linux; needs Cargo and a C compiler). |
+| `mise run bench` | Runs the benchmarks in `benchmarks/` (resume cost, runtime microbenchmarks, echo server) against Tokio and writes `benchmarks/results/<date>-v<version>.json`; `mise run bench -- micro` runs one (Linux; needs Cargo and a C compiler). |

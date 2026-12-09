@@ -25,12 +25,13 @@ sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.par
 from common import ARTIFACTS, EXE, ROOT, goose_binary, goose_env, run
 
 REFERENCE = ROOT / "benchmarks" / "reference"
-TARGET = ARTIFACTS / "bench-target"
+OUT = __import__("pathlib").Path(os.environ.get("AUKIO_BENCH_OUT", str(ARTIFACTS)))
+TARGET = OUT / "bench-target"
 
 
 def build():
-    ARTIFACTS.mkdir(exist_ok=True)
-    aukio = ARTIFACTS / f"aukio-micro{EXE}"
+    OUT.mkdir(parents=True, exist_ok=True)
+    aukio = OUT / f"aukio-micro{EXE}"
     run([goose_binary(), "build", "benchmarks/micro/main.goose", "-o", aukio])
     env = dict(goose_env(), CARGO_TARGET_DIR=str(TARGET))
     run(["cargo", "build", "--release", "--manifest-path", REFERENCE / "Cargo.toml"], env=env)

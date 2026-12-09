@@ -25,12 +25,13 @@ sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.par
 from common import ARTIFACTS, EXE, ROOT, goose_binary, goose_env, run
 
 REFERENCE = ROOT / "benchmarks" / "reference"
-TARGET = ARTIFACTS / "bench-target"
+OUT = __import__("pathlib").Path(os.environ.get("AUKIO_BENCH_OUT", str(ARTIFACTS)))
+TARGET = OUT / "bench-target"
 
 
 def build():
-    ARTIFACTS.mkdir(exist_ok=True)
-    aukio = ARTIFACTS / f"aukio-echo{EXE}"
+    OUT.mkdir(parents=True, exist_ok=True)
+    aukio = OUT / f"aukio-echo{EXE}"
     run([goose_binary(), "build", "benchmarks/echo/main.goose", "-o", aukio])
     env = dict(goose_env(), CARGO_TARGET_DIR=str(TARGET))
     run(["cargo", "build", "--release", "--manifest-path", REFERENCE / "Cargo.toml"], env=env)
@@ -115,7 +116,15 @@ def main():
         for count in idles:
             fresh = Server(name, [binary], port, server_core)
             try:
-                line = loadgen(generator, load_cores, "idle", addr, count, fresh.process.pid)
+                for attempt in range(3):
+                    try:
+                        line = loadgen(generator, load_cores, "idle", addr, count, fresh.process.pid)
+                        break
+                    except SystemExit:
+                        # The earlier runs left the ephemeral ports in TIME_WAIT; wait for them to clear.
+                        if attempt == 2:
+                            raise
+                        time.sleep(65)
                 report["idle"][count] = line
                 print(f"{name} {line}", flush=True)
             finally:
