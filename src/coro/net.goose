@@ -87,6 +87,36 @@ coro fn aukio_read(stream: aukio::TcpStream, out: u8[:]) -> aukio::Io yield auki
     }
 }
 
+// Waits until a read on `stream` will not have to wait: bytes have arrived, the peer closed its end, or the stream failed.
+// It reads nothing, so the caller holds no buffer while it waits and takes one only afterwards: a server with many idle
+// connections spends no read buffer on them. `Err.Ok` means a following `aukio_read` finishes at once (it may then report
+// the end of the stream or the failure). `Err.TimedOut` after `timeout_ms` milliseconds (a negative value waits for
+// ever), `Err.Cancelled` when the task is asked to stop. Only one task may wait to read a stream at a time.
+coro fn aukio_wait_readable(stream: aukio::TcpStream, timeout_ms: i64) -> aukio::Err yield aukio::Waits resume aukio::Event {
+    var deadline = aukio::NO_DEADLINE;
+    if timeout_ms >= 0 { deadline = aukio::detail_after(timeout_ms * 1000000); }
+    loop {
+        if aukio::detail_take_cancel() { return aukio::Err.Cancelled; }
+        let i = aukio::detail_source_check(stream.source);
+        if aukio::detail_sources[i].kind == aukio::detail_SOURCE_PIPE {
+            let s .= aukio::detail_sources[i];
+            if s.ready & (aukio::detail_READABLE | aukio::detail_READ_CLOSED | aukio::detail_FAILED) != 0 { return aukio::Err.Ok; }
+        } else if aukio::detail_sock_readable(stream.source) {
+            return aukio::Err.Ok;
+        }
+        if aukio::detail_now_ns >= deadline { return aukio::Err.TimedOut; }
+        var w = aukio::Waits {};
+        w.items.push(aukio::Interest.Readable { stream.source });
+        w.deadline = deadline;
+        let ev = yield w;
+        if aukio::detail_is_cancel(ev) { return aukio::Err.Cancelled; }
+        match ev {
+            Timeout => { return aukio::Err.TimedOut; },
+            _ => {},
+        }
+    }
+}
+
 // Writes some of `data`, waiting until at least one byte can be written. `n` is the number of bytes accepted.
 coro fn aukio_write(stream: aukio::TcpStream, data: const u8[:]) -> aukio::Io yield aukio::Waits resume aukio::Event {
     loop {

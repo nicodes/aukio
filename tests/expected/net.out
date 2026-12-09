@@ -15,4 +15,7 @@ accept without a free descriptor: Err.TooManyFiles
 accept after backing off: Err.Ok
 cancelled accept: Err.Cancelled, cancelled read: Err.Cancelled
 after shutdown: live 0, runtime holds 0
+wait_readable on a quiet stream: Err.TimedOut
+wait_readable with data: Err.Ok, read 7
+wait_readable after close: Err.Ok, read 0 Err.Ok
 done

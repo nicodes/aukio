@@ -94,7 +94,36 @@ coro fn waiting_acceptor(l: aukio::TcpListener) -> aukio::Err yield aukio::Waits
     return a.err;
 }
 
+// aukio_wait_readable on a simulated stream: it waits while the inbox is empty, ends when bytes arrive and when the peer closes.
+coro fn quiet_reader(l: aukio::TcpListener) -> i64 yield aukio::Waits resume aukio::Event {
+    let a = aukio_accept(l);
+    guard a.err == aukio::Err.Ok else { return -1; }
+    var stream = a.stream;
+    let quiet = aukio_wait_readable(stream, 5);
+    print("wait_readable while nothing was sent: ", quiet);
+    let first = aukio_wait_readable(stream, -1);
+    let r = aukio_read(stream, io[0..32]);
+    print("wait_readable with data: ", first, ", read ", r.n);
+    let again = aukio_wait_readable(stream, 1000);
+    let r2 = aukio_read(stream, io[0..32]);
+    print("wait_readable after close: ", again, ", read ", r2.n, " ", r2.err);
+    aukio::close(stream);
+    return r.n;
+}
+
+coro fn late_writer(port: u16) yield aukio::Waits resume aukio::Event {
+    let o = aukio::tcp_socket();
+    var stream = o.stream;
+    aukio_connect(stream, aukio::localhost_v4(port));
+    aukio_sleep(20);
+    aukio_write_all(stream, io[256..263]);
+    aukio_sleep(20);
+    aukio::close(stream);
+}
+
 root struct Tasks {
+    quiet:     aukio::Cell<quiet_reader>[>..]          = [],
+    late:      aukio::Cell<late_writer>[>..]           = [],
     echoes:    aukio::Cell<echo>[>..]                  = [],
     acceptors: aukio::Cell<acceptor>[>..]              = [],
     clients:   aukio::Cell<client>[>..]                = [],
@@ -201,6 +230,17 @@ fn main() {
     aukio::run(tasks);
     print("timed out by fault: ", aukio::take_result(tasks.connects, f2));
     aukio::close_listener(fault_listener);
+    print("the runtime holds ", aukio_testing::held());
+
+    print("== waiting to read without a buffer");
+    aukio_testing::reset(tasks, 11);
+    let ql = aukio::tcp_listen(aukio::any_v4(9300));
+    var quiet_listener = ql.listener;
+    let qr = aukio::spawn(tasks, quiet_reader { quiet_listener });
+    aukio::spawn_detached(tasks, late_writer { 9300 });
+    aukio::run(tasks);
+    print("the reader got ", aukio::take_result(tasks.quiet, qr), " bytes");
+    aukio::close_listener(quiet_listener);
     print("the runtime holds ", aukio_testing::held());
 
     print("== addresses");
