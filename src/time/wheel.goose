@@ -28,6 +28,14 @@ var detail_wheel_tail:  i32[384]          = [-1; 384];
 var detail_wheel_mask:  u64[6]            = [0; 6];
 // The tick up to which the wheel has fired; the bucket of this tick is checked again on every advance.
 var detail_wheel_elapsed: i64 = 0;
+// Counts the entries taken out of a slot list; `detail_wheel_advance` compares it before and after a callback to know
+// whether the callback removed anything, so it can keep its place in the slot instead of searching from the head.
+var detail_wheel_unlinks: i64 = 0;
+// The earliest exact deadline in each slot, kept up to date on insertion. A removal that takes out the slot's earliest
+// timer marks the slot dirty and the next query for it scans the slot again. Without this every wait would visit every
+// timer in the earliest slot of each level, which can hold most of a large server's timers (N-PERF-1).
+var detail_slot_min:   i64[384]  = [9223372036854775807; 384];
+var detail_slot_dirty: bool[384] = [false; 384];
 
 fn detail_wheel_reset() {
     detail_timers.clear();
@@ -36,6 +44,8 @@ fn detail_wheel_reset() {
     for i in 384 { detail_wheel_head[i] = -1; detail_wheel_tail[i] = -1; }
     for i in 6 { detail_wheel_mask[i] = 0; }
     detail_wheel_elapsed = 0;
+    detail_wheel_unlinks = 0;
+    for i in 384 { detail_slot_min[i] = NO_DEADLINE; detail_slot_dirty[i] = false; }
 }
 
 fn detail_tick_of(deadline: i64) -> i64 {
@@ -62,6 +72,7 @@ fn detail_wheel_place(index: i32, when: i64) {
     t.next = -1;
     if detail_wheel_tail[at] >= 0 { detail_timers[detail_wheel_tail[at] as i64].next = index; } else { detail_wheel_head[at] = index; }
     detail_wheel_tail[at] = index;
+    if t.deadline < detail_slot_min[at] { detail_slot_min[at] = t.deadline; }
     detail_wheel_mask[level] = detail_wheel_mask[level] | ((1 as u64) << slot);
 }
 
@@ -73,6 +84,13 @@ fn detail_wheel_unlink(index: i32) {
     if detail_wheel_head[at] < 0 {
         let level = at / 64;
         detail_wheel_mask[level] = detail_wheel_mask[level] & ~((1 as u64) << (at % 64));
+    }
+    detail_wheel_unlinks += 1;
+    if detail_wheel_head[at] < 0 {
+        detail_slot_min[at] = NO_DEADLINE;
+        detail_slot_dirty[at] = false;
+    } else if t.deadline <= detail_slot_min[at] {
+        detail_slot_dirty[at] = true;
     }
     t.slot = -1;
     t.prev = -1;
@@ -148,12 +166,19 @@ fn detail_wheel_next_deadline() -> i64 {
     for level in 6 {
         if detail_wheel_mask[level] == 0 { continue; }
         detail_level_due(level);
-        var e = detail_wheel_head[level * 64 + detail_slot_out];
-        while e >= 0 {
-            let t .= detail_timers[e as i64];
-            if t.deadline < best { best = t.deadline; }
-            e = t.next;
+        let at = level * 64 + detail_slot_out;
+        if detail_slot_dirty[at] {
+            var low = NO_DEADLINE;
+            var e = detail_wheel_head[at];
+            while e >= 0 {
+                let t .= detail_timers[e as i64];
+                if t.deadline < low { low = t.deadline; }
+                e = t.next;
+            }
+            detail_slot_min[at] = low;
+            detail_slot_dirty[at] = false;
         }
+        if detail_slot_min[at] < best { best = detail_slot_min[at]; }
     }
     return best;
 }
@@ -177,26 +202,28 @@ fn detail_wheel_advance(now: i64) {
         if best > detail_wheel_elapsed { detail_wheel_elapsed = best; }
         let at = best_level * 64 + best_slot;
         if best_level == 0 {
-            // Fire what is due; an entry of the current tick whose exact deadline lies later stays. A callback may
-            // remove other entries, so the slot is searched again from its head after each one.
-            loop {
-                var e = detail_wheel_head[at];
-                while e >= 0 {
-                    let t .= detail_timers[e as i64];
-                    if t.deadline <= now || detail_tick_of(t.deadline) > best { break; }
-                    e = t.next;
-                }
-                if e < 0 { break; }
-                if detail_timers[e as i64].deadline <= now {
+            // Fire what is due in one pass over the slot; an entry of the current tick whose exact deadline lies later
+            // stays. A callback may remove other entries (a killed task takes its timer with it), which the unlink
+            // count shows; then the pass restarts from the head, the only place known to be linked.
+            var e = detail_wheel_head[at];
+            while e >= 0 {
+                let t .= detail_timers[e as i64];
+                let next = t.next;
+                if t.deadline <= now {
                     detail_wheel_unlink(e);
-                    let kind = detail_timers[e as i64].kind;
-                    let token = detail_timers[e as i64].token;
+                    let kind = t.kind;
+                    let token = t.token;
                     detail_timer_release(e);
+                    let seen = detail_wheel_unlinks;
                     detail_timer_fired(kind, token, e);
-                } else {
+                    e = if detail_wheel_unlinks == seen { next } else { detail_wheel_head[at] };
+                } else if detail_tick_of(t.deadline) > best {
                     // Clamped to the wheel's span earlier: it lies farther away than the wheel could say.
                     detail_wheel_unlink(e);
-                    detail_wheel_place(e, detail_clamp_tick(detail_timers[e as i64].deadline));
+                    detail_wheel_place(e, detail_clamp_tick(t.deadline));
+                    e = next;
+                } else {
+                    e = next;
                 }
             }
             if detail_wheel_head[at] >= 0 { break; }
@@ -205,6 +232,8 @@ fn detail_wheel_advance(now: i64) {
             var e = detail_wheel_head[at];
             detail_wheel_head[at] = -1;
             detail_wheel_tail[at] = -1;
+            detail_slot_min[at] = NO_DEADLINE;
+            detail_slot_dirty[at] = false;
             detail_wheel_mask[best_level] = detail_wheel_mask[best_level] & ~((1 as u64) << best_slot);
             while e >= 0 {
                 let next = detail_timers[e as i64].next;

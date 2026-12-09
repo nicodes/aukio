@@ -25,6 +25,10 @@ next deadline 7777777
 after killing the earliest 3000000000
 after killing the next 70000000000
 after killing the last true held 0
+== a crowd of timers in one tick fires completely, and the earliest stays exact through removals
+crowd next deadline 50000000
+after killing the first two and the last 50000200
+crowd fired 4997 in order true held 0
 == timers at the same instant fire in the order they were set
 sleeper 0 woke at 10000000 wanted 10000000
 sleeper 1 woke at 10000000 wanted 10000000

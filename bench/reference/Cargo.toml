@@ -8,7 +8,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-tokio = { version = "1", features = ["net", "io-util", "rt", "rt-multi-thread", "time", "sync", "macros"] }
+tokio = { version = "1", features = ["net", "sync", "io-util", "rt", "rt-multi-thread", "time", "sync", "macros"] }
 
 [[bin]]
 name = "tokio-echo"
@@ -22,3 +22,7 @@ path = "src/bin/loadgen.rs"
 opt-level = 3
 lto = true
 codegen-units = 1
+
+[[bin]]
+name = "tokio-micro"
+path = "src/bin/micro.rs"
