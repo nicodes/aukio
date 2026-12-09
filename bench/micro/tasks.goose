@@ -12,10 +12,13 @@ coro fn child(x: i64) -> i64 yield aukio::Waits resume aukio::Event {
     return x + 1;
 }
 
+// The batch's handles live in a global: a handle array inside the coroutine's frame was copied whole (8 KB) on every
+// push and every join argument, which made this benchmark measure memcpy.
+var handles: aukio::Handle<child>[..1000] = [];
+
 coro fn bench_spawn() yield aukio::Waits resume aukio::Event {
     let batch: i64 = 1000;
-    var handles: aukio::Handle<child>[..1000] = [];
-    var sum:     i64                          = 0;
+    var sum: i64 = 0;
     let started = clock_ns();
     var done: i64 = 0;
     while done < n_total {

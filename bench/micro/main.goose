@@ -22,6 +22,7 @@ fn main() {
     let name = values[1];
     n_total = parse(values[2]);
     if values.len > 3 { spread_ms = parse(values[3]); }
+    if values.len > 4 { aukio::set_timer_slack(parse(values[4])); }
     if name == "spawn" { aukio::spawn_detached(tasks, bench_spawn {}); }
     else if name == "spawn_seq" { aukio::spawn_detached(tasks, bench_spawn_seq {}); }
     else if name == "timers" { aukio::spawn_detached(tasks, bench_timers {}); }

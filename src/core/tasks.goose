@@ -170,7 +170,25 @@ fn is_cancelled() -> bool {
 // ---- resuming ----
 
 var detail_out_waits: Waits = Waits {};
-var detail_out_more:  bool  = false;
+// Timer slack in nanoseconds: 0 (the default) ends an idle wait exactly on the earliest deadline.
+var detail_timer_slack: i64 = 0;
+
+// Rounds a timer deadline up to the next multiple of the slack, so timers whose deadlines fall in one window wake the
+// runtime once. Never earlier than the deadline.
+fn detail_slacked(deadline: i64) -> i64 {
+    if detail_timer_slack <= 1 || deadline == NO_DEADLINE { return deadline; }
+    let rounded = ((deadline + detail_timer_slack - 1) / detail_timer_slack) * detail_timer_slack;
+    return if rounded < deadline { deadline } else { rounded };
+}
+
+// Lets an idle runtime sleep up to `ns` nanoseconds past a timer's deadline when that lets it wake once for every
+// timer inside the window, as Tokio does with its one-millisecond ticks. 0 keeps every wait exact. A timer never fires
+// early, and the simulation backend ignores the slack. `wait_until` deadlines are not slackened.
+fn set_timer_slack(ns: i64) {
+    detail_require(ns >= 0, "aukio::set_timer_slack: the slack cannot be negative");
+    detail_timer_slack = ns;
+}
+var detail_out_more: bool = false;
 
 // Resumes cell `cell` of `arr` in place and leaves what it yielded in the scratch globals.
 fn detail_resume_kind<T>(arr: Cell<T>[>..]&, cell: i64, ev: Event) {
@@ -229,7 +247,9 @@ fn detail_step<TT>(tasks: TT&, token: u64) {
 // Runs the tokens queued when the turn began, in order. Tokens woken meanwhile run on the next turn. Returns how many
 // tasks were resumed.
 fn detail_turn<TT>(tasks: TT&) -> i64 {
-    detail_clock_refresh();
+    // Reading the clock is a call into the vDSO (about a hundred instructions). With no timer armed nothing a task does
+    // in this turn can depend on the time, and `aukio::now()` and every sleep read the clock themselves.
+    if detail_timer_count > 0 { detail_clock_refresh(); }
     let end = detail_ready.len;
     var ran = 0;
     while detail_ready_head < end {
@@ -270,8 +290,10 @@ fn detail_run_real<TT>(tasks: TT&) {
         if detail_live == 0 { return; }
         if detail_has_ready() {
             detail_turn(tasks);
-            detail_clock_refresh();
-            detail_wheel_advance(detail_now_ns);
+            if detail_timer_count > 0 {
+                detail_clock_refresh();
+                detail_wheel_advance(detail_now_ns);
+            }
             detail_turns_since_poll += 1;
             if detail_turns_since_poll >= 61 { detail_os_poll_now(); }
             continue;
@@ -285,7 +307,7 @@ fn detail_run_real<TT>(tasks: TT&) {
             dump(tasks);
             assert(false);
         }
-        detail_os_block(next);
+        detail_os_block(detail_slacked(next));
     }
 }
 
@@ -387,6 +409,7 @@ fn wait_until<TT>(tasks: TT&, deadline_ns: i64) -> Woke {
         if detail_host_woke { break; }
         if detail_now_ns >= deadline_ns { break; }
         var target = detail_wheel_next_deadline();
+        if detail_real { target = detail_slacked(target); }
         if target > deadline_ns { target = deadline_ns; }
         if detail_real {
             detail_step_wait(target);

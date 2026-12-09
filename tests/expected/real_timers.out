@@ -12,3 +12,7 @@ ok wait_until ran the due timer, 0 tasks left
 ok wait_until wakes early for wake_host
 ok wait_until honours an absolute deadline
 ok poll does not wait
+ok a slackened sleep is not early
+ok a slackened sleep is not early (second)
+ok a slackened sleep is not early (third)
+ok sleepers in one slack window wake together
