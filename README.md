@@ -1,4 +1,4 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: e1f0e6e138c2e9d8227c8ddcdf4899e1e347be959987486ec1db0f9532047022 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 789e95a81c068b23ad2f888b18b486d8033a3f6dbfbf005e2860fdc4316f3783 -->
 
 # Aukio
 
@@ -41,7 +41,7 @@ results 3 2
 Import Aukio by tag from your own project, generate the file that selects the operating-system backend, and import it before your tasks.
 
 ```goose
-import aukio from "github.com/nicodes/aukio@v0.2.0";
+import aukio from "github.com/nicodes/aukio@v0.2.2";
 import platform.aukio;
 import tasks;
 ```
