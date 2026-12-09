@@ -145,7 +145,7 @@ def check():
     """`goose check` every program (draft 36: the package entry itself is not checked, the programs that import it are)."""
     goose = goose_binary()
     # The benchmark's frames are deliberately larger than the budget, so it is type-checked but not budgeted.
-    for program in programs() + ["bench/resume/main.goose", "bench/echo/main.goose"]:
+    for program in programs() + ["bench/resume/main.goose", "bench/echo/main.goose", "bench/micro/main.goose"]:
         done = execute([goose, "check", program])
         if done.returncode != 0:
             raise AssertionError(f"{program} does not type-check\n{done.stdout}{done.stderr}")

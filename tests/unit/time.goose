@@ -8,6 +8,18 @@ coro fn sleeper(label: i64, ns: i64) yield aukio::Waits resume aukio::Event {
     print("sleeper ", label, " woke at ", aukio::now(), " wanted ", ns);
 }
 
+var crowd_fired:   i64  = 0;
+var crowd_last:    i64  = 0;
+var crowd_ordered: bool = true;
+
+// Many timers armed inside one millisecond tick: they fire in deadline order within the tick whatever order they were set in.
+coro fn crowd_sleeper(ns: i64) yield aukio::Waits resume aukio::Event {
+    aukio_sleep_ns(ns);
+    crowd_fired += 1;
+    if aukio::now() < crowd_last { crowd_ordered = false; }
+    crowd_last = aukio::now();
+}
+
 coro fn ticker(count: i64, period: i64, policy: aukio::Missed, work_ns: i64) yield aukio::Waits resume aukio::Event {
     var next = aukio::now() + period;
     for i in count {
@@ -30,10 +42,11 @@ coro fn hearer(ns: i64) yield aukio::Waits resume aukio::Event {
 }
 
 root struct Tasks {
-    hearers:  aukio::Cell<hearer>[>..]  = [],
-    sleepers: aukio::Cell<sleeper>[>..] = [],
-    tickers:  aukio::Cell<ticker>[>..]  = [],
-    markers:  aukio::Cell<marker>[>..]  = [],
+    hearers:  aukio::Cell<hearer>[>..]        = [],
+    sleepers: aukio::Cell<sleeper>[>..]       = [],
+    tickers:  aukio::Cell<ticker>[>..]        = [],
+    crowd:    aukio::Cell<crowd_sleeper>[>..] = [],
+    markers:  aukio::Cell<marker>[>..]        = [],
 }
 var tasks: Tasks = Tasks { .. };
 
@@ -71,6 +84,19 @@ fn main() {
     print("after killing the next ", aukio::next_deadline());
     aukio::kill(tasks, h3);
     print("after killing the last ", aukio::next_deadline() == aukio::NO_DEADLINE, " held ", aukio_testing::held());
+
+    section("a crowd of timers in one tick fires completely, and the earliest stays exact through removals");
+    // 5000 sleepers inside the tick that starts at 50 ms, set in a scrambled order.
+    var handles: aukio::Handle<crowd_sleeper>[..5000] = [];
+    for i in 5000 { handles.push(aukio::spawn(tasks, crowd_sleeper { 50000000 + ((i * 7919) % 5000) * 100 })); }
+    aukio::poll(tasks);
+    print("crowd next deadline ", aukio::next_deadline());
+    for i in 5000 {
+        if (i * 7919) % 5000 == 0 || (i * 7919) % 5000 == 1 || (i * 7919) % 5000 == 4999 { aukio::kill(tasks, handles[i]); }
+    }
+    print("after killing the first two and the last ", aukio::next_deadline());
+    aukio::run(tasks);
+    print("crowd fired ", crowd_fired, " in order ", crowd_ordered, " held ", aukio_testing::held());
 
     section("timers at the same instant fire in the order they were set");
     for i in 6 { aukio::spawn_detached(tasks, sleeper { i, 10000000 }); }
