@@ -208,6 +208,9 @@ fn sock_accept(fd: i64, ip: u8[16]&, port: i64&, v6: bool&) -> i64 { return UNSU
 fn sock_recv(fd: i64, buf: u8&, n: i64) -> i64 { return UNSUPPORTED; }
 
 // Not implemented.
+fn sock_peek(fd: i64, buf: u8&, n: i64) -> i64 { return UNSUPPORTED; }
+
+// Not implemented.
 fn sock_send(fd: i64, buf: const u8&, n: i64) -> i64 { return UNSUPPORTED; }
 
 // Not implemented.

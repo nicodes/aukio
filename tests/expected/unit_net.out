@@ -28,6 +28,12 @@ the runtime holds 0
 refused by fault: Err.Refused
 timed out by fault: Err.TimedOut
 the runtime holds 0
+== waiting to read without a buffer
+wait_readable while nothing was sent: Err.TimedOut
+wait_readable with data: Err.Ok, read 7
+wait_readable after close: Err.Ok, read 0 Err.Ok
+the reader got 7 bytes
+the runtime holds 0
 == addresses
 Err.Ok 10.0.0.7 5432
 2 Err.Ok Err.Invalid

@@ -417,6 +417,18 @@ fn sock_recv(fd: i64, buf: u8&, n: i64) -> i64 {
     }
 }
 
+// Looks at up to `n` bytes without taking them: the count (0 at end of file), -1 when there are none yet, or the failure.
+fn sock_peek(fd: i64, buf: u8&, n: i64) -> i64 {
+    loop {
+        let r = recv(fd as i32, buf, n as u64, 2);
+        if r >= 0 { return r; }
+        let e = errno();
+        if e == 4 { continue; }
+        if pending(e) { return AGAIN; }
+        return failure(e);
+    }
+}
+
 // Writes up to `n` bytes without raising SIGPIPE: the count, -1 when the buffer is full, or the failure.
 fn sock_send(fd: i64, buf: const u8&, n: i64) -> i64 {
     loop {

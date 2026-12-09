@@ -30,6 +30,8 @@ fn detail_sock_new(kind: u8, fd: i64, ready: u8, connected: bool) -> i64 {
     let i = detail_source_alloc(kind, ready);
     detail_sources[i].fd = fd;
     detail_sources[i].connected = connected;
+    // The readable bit of a new stream is a guess, so the first read goes to the system call; see `detail_sock_readable`.
+    if kind == detail_SOURCE_SOCKET && ready & detail_READABLE != 0 { detail_sources[i].ready = ready | detail_GUESS; }
     return i;
 }
 
@@ -147,6 +149,7 @@ fn detail_sock_try_read(handle: u64, out: u8[:]) -> Io {
     if s.err != 0 { return Io { 0, aukio_sys::err_of(s.err) }; }
     if out.len == 0 { return Io { 0, Err.Ok }; }
     if s.ready & (detail_READABLE | detail_READ_CLOSED | detail_FAILED) == 0 { return Io { 0, Err.Again }; }
+    s.ready = s.ready & ~detail_GUESS;
     let n = aukio_sys::sock_recv(s.fd, out[0], out.len);
     if n > 0 {
         if n < out.len { s.ready = s.ready & ~detail_READABLE; }
@@ -164,6 +167,33 @@ fn detail_sock_try_read(handle: u64, out: u8[:]) -> Io {
     s.err = detail_sock_errno(n);
     s.ready = s.ready | detail_FAILED;
     return Io { 0, aukio_sys::err_of(s.err) };
+}
+
+// Whether a read on the stream would find something now: bytes, the end of the stream or a failure. The readiness bit says so
+// when an edge set it; a stream that has not been read yet starts with the bit set as a guess (`detail_GUESS`), so it is confirmed with a peek
+// (one system call, once; the read that follows would have made it anyway).
+fn detail_sock_readable(handle: u64) -> bool {
+    let i = detail_source_check(handle);
+    let s .= detail_sources[i];
+    if !s.connected || s.err != 0 { return true; }
+    if s.ready & (detail_READABLE | detail_READ_CLOSED | detail_FAILED) == 0 { return false; }
+    if s.ready & detail_GUESS == 0 || s.ready & (detail_READ_CLOSED | detail_FAILED) != 0 { return true; }
+    s.ready = s.ready & ~detail_GUESS;
+    var b: u8 = 0;
+    let n = aukio_sys::sock_peek(s.fd, b, 1);
+    if n > 0 { return true; }
+    if n == 0 {
+        s.ready = s.ready | detail_READ_CLOSED;
+        return true;
+    }
+    if n == detail_WOULD_BLOCK {
+        s.ready = s.ready & ~(detail_READABLE | detail_FAILED);
+        return false;
+    }
+    if n == detail_NO_SOCKETS { return true; }
+    s.err = detail_sock_errno(n);
+    s.ready = s.ready | detail_FAILED;
+    return true;
 }
 
 // One write attempt on a stream. `Ok` with the bytes accepted, `Again` when the system's buffer is full, `Closed` after

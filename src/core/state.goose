@@ -41,6 +41,8 @@ let detail_WRITABLE:     u8 = 2;
 let detail_READ_CLOSED:  u8 = 4;
 let detail_WRITE_CLOSED: u8 = 8;
 let detail_FAILED:       u8 = 16;
+// Not a readiness but a note kept with the bits: a stream that starts out marked readable as a guess, before any read.
+let detail_GUESS: u8 = 64;
 
 // One registration of a waiting task. `slot` is the timer entry, wait entry or source it is entered in.
 struct detail_Reg { kind: u8 = 0, slot: u32 = 0 }

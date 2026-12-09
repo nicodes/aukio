@@ -336,6 +336,47 @@ fn phase_cancel_and_shutdown() {
     print("after shutdown: live ", aukio_testing::live(), ", runtime holds ", aukio_testing::held());
 }
 
+// Waiting to read without a buffer: the wait ends when bytes arrive (and reads them at once), under a deadline when nothing
+// arrives, and when the peer closes (a read then reports the end of the stream).
+coro fn readable_server(l: aukio::TcpListener) -> i64 yield aukio::Waits resume aukio::Event {
+    let a = aukio_accept(l);
+    guard a.err == aukio::Err.Ok else { return -1; }
+    var stream = a.stream;
+    let quiet = aukio_wait_readable(stream, 30);
+    print("wait_readable on a quiet stream: ", quiet);
+    let first = aukio_wait_readable(stream, -1);
+    let r = aukio_read(stream, scratch());
+    print("wait_readable with data: ", first, ", read ", r.n);
+    let again = aukio_wait_readable(stream, 1000);
+    let r2 = aukio_read(stream, scratch());
+    print("wait_readable after close: ", again, ", read ", r2.n, " ", r2.err);
+    aukio::close(stream);
+    return r.n;
+}
+
+coro fn readable_client(port: u16) yield aukio::Waits resume aukio::Event {
+    let o = aukio::tcp_socket();
+    var stream = o.stream;
+    let c = aukio_connect(stream, aukio::localhost_v4(port));
+    guard c == aukio::Err.Ok else { aukio::close(stream); return; }
+    aukio_sleep(100);
+    aukio_write_all(stream, scratch()[..7]);
+    aukio_sleep(50);
+    aukio::close(stream);
+}
+
+fn phase_wait_readable() {
+    aukio_testing::use_os();
+    let l = aukio::tcp_listen(aukio::localhost_v4(0));
+    var listener = l.listener;
+    let port = aukio::local_addr(listener).addr.port;
+    let h = aukio::spawn(tasks, readable_server { listener });
+    aukio::spawn_detached(tasks, readable_client { port });
+    aukio::run(tasks);
+    aukio::take_result(tasks.readable_servers, h);
+    aukio::close_listener(listener);
+}
+
 // The IPv6 loopback, when the machine has one.
 coro fn v6_echo(l: aukio::TcpListener) -> i64 yield aukio::Waits resume aukio::Event {
     let a = aukio_accept(l);
@@ -393,22 +434,24 @@ fn phase_parse() {
 }
 
 root struct Tasks {
-    servers:         aukio::Cell<echo_conn>[>..]      = [],
-    acceptors:       aukio::Cell<acceptor>[>..]       = [],
-    writers:         aukio::Cell<writer>[>..]         = [],
-    readers:         aukio::Cell<reader>[>..]         = [],
-    clients:         aukio::Cell<client>[>..]         = [],
-    connects:        aukio::Cell<connect_once>[>..]   = [],
-    slow_readers:    aukio::Cell<slow_reader>[>..]    = [],
-    bulk_writers:    aukio::Cell<bulk_writer>[>..]    = [],
-    reset_servers:   aukio::Cell<reset_server>[>..]   = [],
-    reset_clients:   aukio::Cell<reset_client>[>..]   = [],
-    exhaust_servers: aukio::Cell<exhaust_server>[>..] = [],
-    exhaust_clients: aukio::Cell<exhaust_client>[>..] = [],
-    blocked_accepts: aukio::Cell<blocked_accept>[>..] = [],
-    blocked_reads:   aukio::Cell<blocked_read>[>..]   = [],
-    v6_servers:      aukio::Cell<v6_echo>[>..]        = [],
-    v6_clients:      aukio::Cell<v6_client>[>..]      = [],
+    servers:          aukio::Cell<echo_conn>[>..]       = [],
+    acceptors:        aukio::Cell<acceptor>[>..]        = [],
+    writers:          aukio::Cell<writer>[>..]          = [],
+    readers:          aukio::Cell<reader>[>..]          = [],
+    clients:          aukio::Cell<client>[>..]          = [],
+    connects:         aukio::Cell<connect_once>[>..]    = [],
+    slow_readers:     aukio::Cell<slow_reader>[>..]     = [],
+    bulk_writers:     aukio::Cell<bulk_writer>[>..]     = [],
+    reset_servers:    aukio::Cell<reset_server>[>..]    = [],
+    reset_clients:    aukio::Cell<reset_client>[>..]    = [],
+    exhaust_servers:  aukio::Cell<exhaust_server>[>..]  = [],
+    exhaust_clients:  aukio::Cell<exhaust_client>[>..]  = [],
+    blocked_accepts:  aukio::Cell<blocked_accept>[>..]  = [],
+    blocked_reads:    aukio::Cell<blocked_read>[>..]    = [],
+    v6_servers:       aukio::Cell<v6_echo>[>..]         = [],
+    v6_clients:       aukio::Cell<v6_client>[>..]       = [],
+    readable_servers: aukio::Cell<readable_server>[>..] = [],
+    readable_clients: aukio::Cell<readable_client>[>..] = [],
 }
 var tasks: Tasks = Tasks { .. };
 
@@ -420,6 +463,7 @@ fn main() {
     phase_reset();
     phase_exhaust();
     phase_cancel_and_shutdown();
+    phase_wait_readable();
     phase_ipv6();
     print("done");
 }
