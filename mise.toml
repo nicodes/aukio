@@ -76,5 +76,5 @@ description = "Build Loon, Emden and Gabble (with audio) at their pinned release
 run = "python tools/fleet.py"
 
 [tasks.bench]
-description = "Build the resume-cost benchmark in release mode and print what one resume costs against frame size and combinator nesting (needs a C compiler)"
-run = "python tools/bench.py"
+description = "Run the benchmarks against Tokio (Linux; needs Cargo and a C compiler; never part of test). `mise run bench -- micro` runs one: resume, micro or echo"
+run = "python benchmarks/run.py"

@@ -1,4 +1,4 @@
-// Runtime microbenchmarks on Tokio's current-thread runtime, the same shapes as bench/micro (Aukio):
+// Runtime microbenchmarks on Tokio's current-thread runtime, the same shapes as benchmarks/micro (Aukio):
 //   tokio-micro spawn|spawn_seq|timers|channel|pingpong|idle N [SPREAD_MS]
 // Each prints one line with the cost in nanoseconds per operation.
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};

@@ -1,5 +1,5 @@
-# The measurement tools for the echo comparison (bench/README is in the project notes): a Tokio echo server to compare
-# with bench/echo, and an independent open-loop load generator that drives both. Development only: nothing in this
+# The measurement tools for the echo comparison (benchmarks/README is in the project notes): a Tokio echo server to compare
+# with benchmarks/echo, and an independent open-loop load generator that drives both. Development only: nothing in this
 # directory is part of the Aukio package.
 [package]
 name = "aukio-bench-reference"
