@@ -1,8 +1,8 @@
 """Measure Aukio's echo server against an equivalent Tokio program (a measurement, not a test).
 
-    python tools/bench_echo.py [--runs 10] [--secs 2] [--rates 25000,50000,...] [--idle 10000,100000] [--json FILE]
+    python benchmarks/run.py echo [--runs 10] [--secs 2] [--rates 25000,50000,...] [--idle 10000,100000] [--json FILE]
 
-Builds bench/echo (Aukio) and bench/reference (a Tokio current-thread echo server and an open-loop load generator that is
+Builds benchmarks/echo (Aukio) and benchmarks/reference (a Tokio current-thread echo server and an open-loop load generator that is
 independent of both servers), then for each server reports: round-trip time of one connection; for a ladder of request rates,
 the latency percentiles of an open-loop run (the median of several runs, with the spread); server CPU time per request; and
 the server's resident memory with many idle connections. Linux only; needs a C compiler, Cargo and `taskset` (the servers
@@ -21,16 +21,17 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent / "tools"))
 from common import ARTIFACTS, EXE, ROOT, goose_binary, goose_env, run
 
-REFERENCE = ROOT / "bench" / "reference"
+REFERENCE = ROOT / "benchmarks" / "reference"
 TARGET = ARTIFACTS / "bench-target"
 
 
 def build():
     ARTIFACTS.mkdir(exist_ok=True)
     aukio = ARTIFACTS / f"aukio-echo{EXE}"
-    run([goose_binary(), "build", "bench/echo/main.goose", "-o", aukio])
+    run([goose_binary(), "build", "benchmarks/echo/main.goose", "-o", aukio])
     env = dict(goose_env(), CARGO_TARGET_DIR=str(TARGET))
     run(["cargo", "build", "--release", "--manifest-path", REFERENCE / "Cargo.toml"], env=env)
     return aukio, TARGET / "release" / "tokio-echo", TARGET / "release" / "loadgen"

@@ -1,4 +1,4 @@
-// An echo server on Tokio's current-thread runtime, the reference for bench/echo: the same 4096-byte buffer per
+// An echo server on Tokio's current-thread runtime, the reference for benchmarks/echo: the same 4096-byte buffer per
 // connection, TCP_NODELAY on accepted streams, and a read then a write of what was read, per request.
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;

@@ -2,7 +2,7 @@
 // runs on the simulated operating system (no system calls, a virtual clock) and is timed on the machine's own clock,
 // twice: with 1000 tasks alive at once, whose frames together may not fit in the caches, and with 8, which do. The
 // difference is the memory system's share; what remains is the cost of the switch itself. Build in release mode with
-// `goose build bench/resume/main.goose` and run the program with `report` to print the table, or with `check` for a
+// `goose build benchmarks/resume/main.goose` and run the program with `report` to print the table, or with `check` for a
 // quick smoke run.
 import aukio from "../..";
 import platform.aukio;

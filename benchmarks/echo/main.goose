@@ -1,5 +1,5 @@
 // main.goose: an echo server for the comparison benchmark. Build it in release mode and give it the port:
-//     goose build bench/echo/main.goose -o aukio-echo && ./aukio-echo 7878
+//     goose build benchmarks/echo/main.goose -o aukio-echo && ./aukio-echo 7878
 import aukio from "../..";
 import platform.aukio;
 import os;

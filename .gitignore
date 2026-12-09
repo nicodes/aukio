@@ -5,5 +5,6 @@ __pycache__/
 /examples/*/platform/
 /tests/*/platform/
 /tests/layout/*/platform/
-/bench/*/platform/
-/bench/reference/target/
+/benchmarks/*/platform/
+/benchmarks/reference/target/
+/benchmarks/.*.json
