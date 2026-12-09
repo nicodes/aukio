@@ -121,7 +121,7 @@ fn main() {
     let c1 = aukio::spawn(tasks, sleeper { 5 });
     let c2 = aukio::spawn(tasks, sleeper { 12 });
     let c3 = aukio::spawn(tasks, sleeper { 19 });
-    aukio::run(tasks);
+    aukio::wait_until(tasks, aukio::now() + 2 * window);
     let w1 = aukio::take_result(tasks.sleepers, c1);
     let w2 = aukio::take_result(tasks.sleepers, c2);
     let w3 = aukio::take_result(tasks.sleepers, c3);

@@ -11,6 +11,8 @@ import src.io.os;
 struct Itimerspec { isec: i64, insec: i64, vsec: i64, vnsec: i64 }
 
 extern "aukio_libc" {
+    fn memchr_raw(hay: const u8&, c: i32, n: u64) -> u64 = "memchr";
+    fn memmove_raw(dst: u8&, src: const u8&, n: u64) -> u64 = "memmove";
     fn getpid() -> i32;
     fn uname(buf: u8[1600]&) -> i32;
     fn epoll_create1(flags: i32) -> i32;
@@ -495,4 +497,21 @@ fn sock_name(fd: i64, peer: bool, ip: u8[16]&, port: i64&, v6: bool&) -> i64 {
     if r < 0 { return failure(errno()); }
     read_addr(addr_buf, ip, port, v6);
     return 0;
+}
+
+// Copies `n` bytes from `src` to `dst`, which may overlap: the C library's memmove (RtlMoveMemory on Windows). Goose has
+// no bulk copy, and a byte loop costs about ten instructions a byte (draft 71).
+fn copy(dst: u8&, src: const u8&, n: i64) { memmove_raw(dst, src, n as u64); }
+
+// Whether `find` is bound to the C library's memchr.
+let HAS_MEMCHR: bool = true;
+
+// The index, counted from `base`, of the first `c` in the `n` bytes that begin at `start`, or -1. The C
+// library's memchr returns an address, so the index is its difference to the address of `base`, which memchr gives back
+// for a match at index 0 (`first` is the byte there).
+fn find(base: const u8&, first: u8, start: const u8&, c: u8, n: i64) -> i64 {
+    let b = memchr_raw(base, first, 1);
+    let p = memchr_raw(start, c, n as u64);
+    if p == 0 { return -1; }
+    return (p - b) as i64;
 }

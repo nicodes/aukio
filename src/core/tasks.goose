@@ -112,6 +112,15 @@ fn is_done<T>(h: Handle<T>) -> bool {
     return detail_heads[slot].state == detail_DONE;
 }
 
+// True when the task with the untyped `token` (from `token_of`) has finished and its slot is not freed yet. False for a
+// task still running and for a token whose task was freed. Lets a caller that spawned a task check it after one yield
+// without arming a join and its timeout.
+fn token_done(token: u64) -> bool {
+    let slot = detail_token_slot(token);
+    if slot >= detail_heads.len { return false; }
+    return detail_heads[slot].generation == detail_token_generation(token) && detail_heads[slot].state == detail_DONE;
+}
+
 // Returns the result of a finished task and frees its slot. Pass the task kind's own array so Goose can infer the
 // result type. Stops the program when the task has not finished.
 fn take_result<T>(arr: Cell<T>[>..]&, h: Handle<T>) {
@@ -249,7 +258,8 @@ fn detail_step<TT>(tasks: TT&, token: u64) {
 fn detail_turn<TT>(tasks: TT&) -> i64 {
     // Reading the clock is a call into the vDSO (about a hundred instructions). With no timer armed nothing a task does
     // in this turn can depend on the time, and `aukio::now()` and every sleep read the clock themselves.
-    if detail_timer_count > 0 { detail_clock_refresh(); }
+    detail_turn_count += 1;
+    if detail_timer_count > 0 { detail_clock_refresh(); detail_coarse_turn = detail_turn_count; }
     let end = detail_ready.len;
     var ran = 0;
     while detail_ready_head < end {

@@ -24,3 +24,19 @@ fn now() -> i64 {
     detail_clock_refresh();
     return detail_now_ns;
 }
+
+// The turn counter at which the clock was last read for `now_coarse`.
+var detail_coarse_turn: i64 = -1;
+// Turns of the scheduler so far.
+var detail_turn_count: i64 = 0;
+
+// Nanoseconds since the runtime started, read at most once per scheduler turn: the first caller in a turn reads the
+// clock and later callers in the same turn get the same value. For timeouts and statistics that can be a few hundred
+// microseconds off; `now` and every sleep read the clock exactly.
+fn now_coarse() -> i64 {
+    if detail_coarse_turn != detail_turn_count {
+        detail_clock_refresh();
+        detail_coarse_turn = detail_turn_count;
+    }
+    return detail_now_ns;
+}

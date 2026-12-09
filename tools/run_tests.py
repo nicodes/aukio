@@ -41,6 +41,7 @@ UNIT = [
     ("tests/unit/time.goose", [], "unit_time.out"),
     ("tests/unit/comb.goose", [], "unit_comb.out"),
     ("tests/unit/sync.goose", [], "unit_sync.out"),
+    ("tests/unit/copy.goose", [], "unit_copy.out"),
     ("tests/unit/sim.goose", [], "unit_sim.out"),
     ("tests/unit/net.goose", [], "unit_net.out"),
     ("tests/unit/wake.goose", [], "unit_wake.out"),
