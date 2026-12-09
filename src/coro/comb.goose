@@ -13,9 +13,11 @@ import src.core.leaf;
 
 // Runs `child` but stops it when `ms` milliseconds have passed. Hands the child frame back with the verdict.
 coro fn aukio_timeout<T>(ms: i64, var child: T) -> aukio::Timed<T> yield aukio::Waits resume aukio::Event {
-    let limit = if ms >= 9223372036854 { aukio::NO_DEADLINE } else { aukio::detail_after(ms * 1000000) };
     var w0, more = resume(child, aukio::Event.Start);
     guard more else { return aukio::Timed<T> { child, true }; }
+    // The limit is read once the child has first yielded: a child that finishes at once (a read that finds data) costs
+    // no clock read. The child's synchronous start is counted against the child, not the limit.
+    let limit = if ms >= 9223372036854 { aukio::NO_DEADLINE } else { aukio::detail_after(ms * 1000000) };
     loop {
         var w = w0;
         if limit < w.deadline { w.deadline = limit; }

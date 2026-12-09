@@ -13,6 +13,7 @@ import src.io.os;
 // wakes, and every 50 ms while only a resize is awaited.
 
 extern "kernel32" {
+    fn memmove_raw(dst: u8&, src: const u8&, n: u64) = "RtlMoveMemory";
     fn GetCurrentProcessId() -> u32;
     fn QueryPerformanceCounter(v: i64&) -> i32;
     fn QueryPerformanceFrequency(v: i64&) -> i32;
@@ -227,3 +228,12 @@ fn sock_nodelay(fd: i64, on: bool) -> i64 { return UNSUPPORTED; }
 
 // Not implemented.
 fn sock_name(fd: i64, peer: bool, ip: u8[16]&, port: i64&, v6: bool&) -> i64 { return UNSUPPORTED; }
+
+// Copies `n` bytes from `src` to `dst`, which may overlap: RtlMoveMemory. Goose has no bulk copy, and a byte loop costs
+// about ten instructions a byte (draft 71).
+fn copy(dst: u8&, src: const u8&, n: i64) { memmove_raw(dst, src, n as u64); }
+
+// Whether `find` is bound to the C library's memchr. Not on Windows, where `aukio::find_byte` loops.
+let HAS_MEMCHR: bool = false;
+
+fn find(base: const u8&, first: u8, start: const u8&, c: u8, n: i64) -> i64 { return -1; }

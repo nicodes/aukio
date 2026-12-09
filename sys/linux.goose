@@ -11,12 +11,18 @@ import src.io.os;
 struct Itimerspec { isec: i64, insec: i64, vsec: i64, vnsec: i64 }
 
 extern "aukio_libc" {
+    fn memchr_raw(hay: const u8&, c: i32, n: u64) -> u64 = "memchr";
+    fn memmove_raw(dst: u8&, src: const u8&, n: u64) -> u64 = "memmove";
     fn getpid() -> i32;
     fn uname(buf: u8[1600]&) -> i32;
     fn epoll_create1(flags: i32) -> i32;
     fn epoll_ctl(ep: i32, op: i32, fd: i32, ev: u8[16]&) -> i32;
     fn epoll_ctl_null(ep: i32, op: i32, fd: i32, ev: u64) -> i32 = "epoll_ctl";
     fn epoll_wait(ep: i32, buf: u8[4096]&, maxev: i32, timeout: i32) -> i32;
+    // `epoll_pwait2` has no wrapper in older C libraries, so it is the raw system call (number 441 on x86-64 and
+    // arm64 alike). The binding is fixed-arity where `syscall` is variadic, which works on both Linux ABIs (draft 11).
+    fn pwait2(nr: i64, ep: i64, buf: u8[4096]&, maxev: i64, ts: i64[2]&, mask: i64, size: i64) -> i64 = "syscall";
+    fn pwait2_forever(nr: i64, ep: i64, buf: u8[4096]&, maxev: i64, ts: i64, mask: i64, size: i64) -> i64 = "syscall";
     fn timerfd_create(clock: i32, flags: i32) -> i32;
     fn timerfd_settime(fd: i32, flags: i32, new_value: Itimerspec&, old: u64) -> i32;
     fn signalfd(fd: i32, mask: u8[128]&, flags: i32) -> i32;
@@ -56,6 +62,9 @@ var signal_fd: i32 = -1;
 // Bytes per epoll_event and the offset of its data: 12 and 4 on x86-64 (packed), 16 and 8 elsewhere.
 var record:   i64 = 12;
 var data_off: i64 = 4;
+// True while `epoll_pwait2` works: one system call per wait, ending exactly on the deadline. Cleared when the kernel
+// answers ENOSYS (before Linux 5.11, or a sandbox that filters it), and the timerfd path below takes over.
+var use_pwait2: bool = true;
 // The deadline the timerfd is armed for, 0 when it is disarmed.
 var armed_for: i64 = 0;
 // The signals a task waits for now, as the kernel's signal mask (bit signo - 1).
@@ -229,17 +238,34 @@ fn arm_timer(until: i64) {
 // waiting; NO_DEADLINE waits for ever) or until a descriptor or signal reports something, and reports what it found.
 fn wait(until: i64) {
     settle_signals();
-    var timeout: i32 = -1;
-    if until != aukio::NO_DEADLINE && until <= clock_ns() {
-        timeout = 0;
-    } else if until == aukio::NO_DEADLINE {
-        arm_timer(0);
-    } else {
-        arm_timer(until);
+    var n: i64 = -1;
+    if use_pwait2 {
+        if until == aukio::NO_DEADLINE {
+            n = pwait2_forever(441, ep, events_buf, 256, 0, 0, 0);
+        } else {
+            var left = until - clock_ns();
+            if left < 0 { left = 0; }
+            var ts: i64[2] = [left / 1000000000, left % 1000000000];
+            n = pwait2(441, ep, events_buf, 256, ts, 0, 0);
+        }
+        if n < 0 && errno() == 38 {
+            use_pwait2 = false;
+            n = -2;
+        }
     }
-    let n = epoll_wait(ep, events_buf, 256, timeout);
+    if !use_pwait2 {
+        var timeout: i32 = -1;
+        if until != aukio::NO_DEADLINE && until <= clock_ns() {
+            timeout = 0;
+        } else if until == aukio::NO_DEADLINE {
+            arm_timer(0);
+        } else {
+            arm_timer(until);
+        }
+        n = epoll_wait(ep, events_buf, 256, timeout);
+    }
     if n <= 0 { return; }
-    for k in n {
+    for k in n as i64 {
         let ev = get32(events_buf, k * record);
         let data = get64(events_buf, k * record + data_off);
         if data == 0 {
@@ -471,4 +497,21 @@ fn sock_name(fd: i64, peer: bool, ip: u8[16]&, port: i64&, v6: bool&) -> i64 {
     if r < 0 { return failure(errno()); }
     read_addr(addr_buf, ip, port, v6);
     return 0;
+}
+
+// Copies `n` bytes from `src` to `dst`, which may overlap: the C library's memmove (RtlMoveMemory on Windows). Goose has
+// no bulk copy, and a byte loop costs about ten instructions a byte (draft 71).
+fn copy(dst: u8&, src: const u8&, n: i64) { memmove_raw(dst, src, n as u64); }
+
+// Whether `find` is bound to the C library's memchr.
+let HAS_MEMCHR: bool = true;
+
+// The index, counted from `base`, of the first `c` in the `n` bytes that begin at `start`, or -1. The C
+// library's memchr returns an address, so the index is its difference to the address of `base`, which memchr gives back
+// for a match at index 0 (`first` is the byte there).
+fn find(base: const u8&, first: u8, start: const u8&, c: u8, n: i64) -> i64 {
+    let b = memchr_raw(base, first, 1);
+    let p = memchr_raw(start, c, n as u64);
+    if p == 0 { return -1; }
+    return (p - b) as i64;
 }

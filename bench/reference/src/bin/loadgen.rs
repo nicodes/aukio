@@ -212,6 +212,32 @@ async fn idle(addr: SocketAddr, count: usize, pid: u32) {
     );
 }
 
+// Connects and closes `total` times from `threads` threads (a connection costs the client its handshake, one byte is
+// echoed so the server really served it), and reports the connections per second the server accepted.
+fn accept(addr: SocketAddr, total: usize, threads: usize) {
+    use std::io::{Read, Write};
+    let started = Instant::now();
+    let per = total / threads;
+    let handles: Vec<_> = (0..threads)
+        .map(|_| {
+            std::thread::spawn(move || {
+                for _ in 0..per {
+                    let mut s = std::net::TcpStream::connect(addr).expect("connect");
+                    s.set_nodelay(true).ok();
+                    s.write_all(b"x").unwrap();
+                    let mut b = [0u8; 1];
+                    s.read_exact(&mut b).unwrap();
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    let took = started.elapsed().as_secs_f64();
+    println!("accept n {} threads {} {:.0} conn/s", per * threads, threads, (per * threads) as f64 / took);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
@@ -220,6 +246,7 @@ fn main() {
     match args.get(1).map(String::as_str) {
         Some("load") => load(addr, num(3, 64.0) as usize, num(4, 10000.0), num(5, 3.0), num(6, 64.0) as usize, num(7, 1.0), num(8, 4.0) as usize),
         Some("ping") => rt.block_on(ping(addr, num(3, 3.0), num(4, 64.0) as usize)),
+        Some("accept") => accept(addr, num(3, 20000.0) as usize, num(4, 4.0) as usize),
         Some("idle") => rt.block_on(idle(addr, num(3, 1000.0) as usize, num(4, 0.0) as u32)),
         _ => eprintln!("usage: loadgen load|ping|idle ADDR ..."),
     }

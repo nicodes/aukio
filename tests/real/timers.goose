@@ -110,4 +110,26 @@ fn main() {
     let z0 = aukio::now();
     aukio::poll(tasks);
     within("poll does not wait", aukio::now() - z0, 0);
+
+    // Timer slack: sleepers whose deadlines fall in one window wake together, none earlier than its deadline.
+    // The window is a multiple of the slack on the runtime clock, so start just after a boundary.
+    let window = 100 * MS;
+    let boundary = (aukio::now() / window + 1) * window;
+    aukio::spawn_detached(tasks, sleeper { 0 });
+    aukio::wait_until(tasks, boundary + 2 * MS);
+    aukio::set_timer_slack(window);
+    let c1 = aukio::spawn(tasks, sleeper { 5 });
+    let c2 = aukio::spawn(tasks, sleeper { 12 });
+    let c3 = aukio::spawn(tasks, sleeper { 19 });
+    aukio::wait_until(tasks, aukio::now() + 2 * window);
+    let w1 = aukio::take_result(tasks.sleepers, c1);
+    let w2 = aukio::take_result(tasks.sleepers, c2);
+    let w3 = aukio::take_result(tasks.sleepers, c3);
+    within("a slackened sleep is not early", w1, 5 * MS);
+    within("a slackened sleep is not early (second)", w2, 12 * MS);
+    within("a slackened sleep is not early (third)", w3, 19 * MS);
+    // One wait woke them all, so the three sleeps (started together) end within two milliseconds of each other.
+    assert(w2 - w1 < 2 * MS && w1 - w2 < 2 * MS && w3 - w1 < 2 * MS && w1 - w3 < 2 * MS);
+    print("ok sleepers in one slack window wake together");
+    aukio::set_timer_slack(0);
 }
