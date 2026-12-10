@@ -44,7 +44,7 @@ run = [
 ]
 
 [tasks."test:lint"]
-description = "Check formatting, that every example and test program type-checks, layout anchors and the pure-Goose tree"
+description = "Check formatting, that every example and test program type-checks and the pure-Goose tree"
 run = [
     "goose format --check .",
     "python tools/run_tests.py check",

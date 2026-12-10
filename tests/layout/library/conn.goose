@@ -6,7 +6,7 @@ coro fn lib_conn<TT>(tasks: TT&, ms: i64) -> i64 yield aukio::Waits resume aukio
     return ms * 2 + result(t.child).which;
 }
 
-// A non-generic coroutine that a handler in another package calls: it needs a layout anchor.
+// A non-generic coroutine that a handler in another package calls: import order must not matter.
 coro fn lib_accept(ms: i64) -> i64 yield aukio::Waits resume aukio::Event {
     aukio_sleep(ms);
     return ms;
