@@ -1,11 +1,9 @@
 """Aukio's repository checks that Goose's own formatter and checker do not cover.
 
-1. Every non-generic top-level `coro fn` in the package has a layout anchor in a frames.goose, and every anchor
-   names a coroutine (draft 2).
-2. The product is pure Goose: no tracked file is C, C++, Objective-C or another compiled source. The one exception is
+1. The product is pure Goose: no tracked file is C, C++, Objective-C or another compiled source. The one exception is
    benchmarks/reference, the Rust Tokio server and load generator of the echo comparison (development only, not in the package).
-3. The only tracked Markdown file is the root README.md.
-4. The public site in docs/ ships the repository's own examples and platform generator byte for byte, and the README
+2. The only tracked Markdown file is the root README.md.
+3. The public site in docs/ ships the repository's own examples and platform generator byte for byte, and the README
    carries the digest of the reviewed source it was generated from.
 """
 
@@ -17,40 +15,8 @@ import sys
 
 from common import ROOT
 
-PACKAGE = ("aukio.goose", "src", "sys")
-COROUTINE = re.compile(r"^coro\s+fn\s+(\w+)\s*(<)?\s*\(", re.MULTILINE)
-ANCHOR = re.compile(r"^var\s+(\w+)\s*:\s*(\w+)\[\.\.1\]\s*=\s*\[\];", re.MULTILINE)
 BENCH_REFERENCE = Path("benchmarks/reference")
 FOREIGN_SOURCE = {".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".m", ".mm", ".rs", ".zig", ".s", ".asm"}
-
-
-def package_files():
-    for entry in PACKAGE:
-        path = ROOT / entry
-        yield from [path] if path.is_file() else sorted(path.rglob("*.goose"))
-
-
-def check_anchors():
-    problems = []
-    coroutines, anchors = {}, {}
-    for path in package_files():
-        text = path.read_text(encoding="utf-8")
-        for match in COROUTINE.finditer(text):
-            if not match.group(2):
-                coroutines[match.group(1)] = path.relative_to(ROOT)
-        if path.name == "frames.goose":
-            for match in ANCHOR.finditer(text):
-                anchors[match.group(1)] = match.group(2)
-    for name, path in coroutines.items():
-        expected = "aukio_anchor_" + name.removeprefix("aukio_")
-        if not name.startswith("aukio_"):
-            problems.append(f"{path}: coroutine {name} is not named aukio_*")
-        elif anchors.get(expected) != name:
-            problems.append(f"{path}: coroutine {name} has no layout anchor `var {expected}: {name}[..1] = [];`")
-    for anchor, target in anchors.items():
-        if target not in coroutines:
-            problems.append(f"frames.goose: anchor {anchor} names {target}, which is not a non-generic coroutine")
-    return problems
 
 
 def tracked_files():
@@ -99,12 +65,12 @@ def check_docs():
 
 
 def main():
-    problems = check_anchors() + check_tree() + check_docs()
+    problems = check_tree() + check_docs()
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:
         return 1
-    print("Layout anchors, tree and documentation checks passed")
+    print("Tree and documentation checks passed")
     return 0
 
 

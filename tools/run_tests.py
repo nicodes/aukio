@@ -118,7 +118,7 @@ def run_programs(programs_to_run, layout):
 
 
 def layout_orders(goose):
-    """The three-package program must build with its four imports in any order (layout anchors, draft 2)."""
+    """The three-package program must build with its four imports in any order."""
     app = ROOT / "tests" / "layout" / "app"
     source = (app / "main.goose").read_text(encoding="utf-8")
     body = source.split("fn main()", 1)[1]
