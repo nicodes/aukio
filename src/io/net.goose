@@ -20,9 +20,9 @@ struct TcpStream { source: u64 = 0 }
 struct TcpListener { source: u64 = 0 }
 // What `tcp_listen` returns: the error and, when it is `Err.Ok`, the listener.
 struct Listen { err: Err, listener: TcpListener }
-// What `aukio_accept` returns: the error and, when it is `Err.Ok`, the new stream.
+// What `aukio::accept` returns: the error and, when it is `Err.Ok`, the new stream.
 struct Accepted { err: Err, stream: TcpStream }
-// What `tcp_socket` returns: the error and, when it is `Err.Ok`, an unconnected stream for `aukio_connect`.
+// What `tcp_socket` returns: the error and, when it is `Err.Ok`, an unconnected stream for `aukio::connect`.
 struct Opened { err: Err, stream: TcpStream }
 // What the address functions return: the error and, when it is `Err.Ok`, the address.
 struct AddrResult { err: Err, addr: Addr }
@@ -175,7 +175,7 @@ fn tcp_listen(addr: Addr, backlog: i64 = 1024, reuse_port: bool = false) -> List
     return detail_sock_listen(addr, backlog, reuse_port);
 }
 
-// Creates an unconnected stream for `aukio_connect`; `v6` chooses the address family. Never waits. Close the stream
+// Creates an unconnected stream for `aukio::connect`; `v6` chooses the address family. Never waits. Close the stream
 // yourself when the connect fails or is stopped by a timeout.
 fn tcp_socket(v6: bool = false) -> Opened {
     if !detail_real { return detail_sim_socket(); }
@@ -241,7 +241,7 @@ fn close(stream: TcpStream&) {
     stream.source = 0;
 }
 
-// Stops listening. Tasks waiting in `aukio_accept` are woken, connections still queued are dropped, and any later use of
+// Stops listening. Tasks waiting in `aukio::accept` are woken, connections still queued are dropped, and any later use of
 // the handle stops the program.
 fn close_listener(listener: TcpListener&) {
     let i = detail_source_check(listener.source);

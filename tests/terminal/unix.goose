@@ -1,5 +1,5 @@
-// A program that waits on a terminal like Loon does: standard input through `watch_fd(0)` and `aukio_readable`, window
-// resizes through `aukio_resized`, and Ctrl+C through `aukio_signal`, all in one task table beside a timer. The test
+// A program that waits on a terminal like Loon does: standard input through `watch_fd(0)` and `aukio::readable`, window
+// resizes through `aukio::resized`, and Ctrl+C through `aukio::signal`, all in one task table beside a timer. The test
 // harness (tests/terminal/pty_test.py) drives it through a pseudo-terminal and checks each line it prints.
 import aukio from "../..";
 import platform.aukio;
@@ -15,7 +15,7 @@ coro fn keys(src: aukio::Source) -> i64 yield aukio::Waits resume aukio::Event {
     var buf: u8[64] = [0; 64];
     var total = 0;
     loop {
-        let e = aukio_readable(src);
+        let e = aukio::readable(src);
         if e != aukio::Err.Ok { print("keys stopped ", e); return total; }
         let n = read(0, buf, 64);
         if n <= 0 { print("end of input"); return total; }
@@ -28,7 +28,7 @@ coro fn keys(src: aukio::Source) -> i64 yield aukio::Waits resume aukio::Event {
 coro fn resizes() -> i64 yield aukio::Waits resume aukio::Event {
     var n = 0;
     loop {
-        let e = aukio_resized();
+        let e = aukio::resized();
         if e != aukio::Err.Ok { print("resizes stopped ", e); return n; }
         n += 1;
         print("resized ", n);
@@ -43,7 +43,7 @@ var usr1: i32 = 10;
 coro fn signals() -> i64 yield aukio::Waits resume aukio::Event {
     var n = 0;
     loop {
-        let e = aukio_signal(2);
+        let e = aukio::signal(2);
         if e != aukio::Err.Ok { print("signals stopped ", e); return n; }
         n += 1;
         print("interrupt ", n, " blocked now ", blocked(2), " user1 blocked ", blocked(usr1));
@@ -51,14 +51,14 @@ coro fn signals() -> i64 yield aukio::Waits resume aukio::Event {
 }
 
 coro fn user1() -> i64 yield aukio::Waits resume aukio::Event {
-    let e = aukio_signal(usr1);
+    let e = aukio::signal(usr1);
     print("user1 ", e, " still blocked ", blocked(usr1));
     return 1;
 }
 
 coro fn beat(ms: i64) yield aukio::Waits resume aukio::Event {
     for i in 3 {
-        aukio_sleep(ms);
+        aukio::sleep(ms);
         print("beat while waiting: interrupt blocked ", blocked(2), " resize blocked ", blocked(28));
     }
 }

@@ -6,7 +6,7 @@ struct Item { id: i64 }
 var chan = aukio::channel<Item>(2);
 
 coro fn stuck() yield aukio::Waits resume aukio::Event {
-    let r = aukio_recv<Item>(chan);
+    let r = aukio::recv<Item>(chan);
     print("unreachable ", r.ok);
 }
 

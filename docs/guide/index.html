@@ -112,7 +112,7 @@
 //
 // A gameplay script is an ordinary Goose coroutine with the game&#x27;s own protocol (what it asks for, what it is told),
 // not an Aukio task. The game resumes it exactly once per tick, so what it does depends on the tick count and nothing
-// else: it cannot call `aukio_sleep` or any other Aukio wait (the compiler rejects it), and a replay of the same input
+// else: it cannot call `aukio::sleep` or any other Aukio wait (the compiler rejects it), and a replay of the same input
 // repeats it exactly. Aukio tasks are for what really waits: files, sockets, timers, and background work.
 struct Act { dx: i64 }
 struct Sense { speed: i64 }
@@ -149,7 +149,7 @@ fn draw_frame(tick: i64) { print(&quot;tick &quot;, tick, &quot; x &quot;, x, &q
 // Background work for an Aukio task: it runs in the time `wait_until` has before the next tick, and gives the thread
 // back at every yield.
 coro fn load(chunks: i64) yield aukio::Waits resume aukio::Event {
-    for i in chunks { aukio_yield_now(); }
+    for i in chunks { aukio::yield_now(); }
     loaded = true;
 }
 
@@ -177,28 +177,28 @@ fn main() {
     }
 }</code></pre></div>
   <h3 id="results">Results</h3>
-  <p>A coroutine that returns a value hands it back through <code>aukio::take_result(tasks.greets, handle)</code>. Pass the task kind's own array so Goose can infer the result type. Taking the result of a task that has not finished aborts the program, and so does using a handle after its task slot was reused (<code>a stale task handle was used</code>). <code>aukio::detach</code> gives up a result, and <code>aukio_join(tasks, handle)</code> waits for another task to finish.</p>
+  <p>A coroutine that returns a value hands it back through <code>aukio::take_result(tasks.greets, handle)</code>. Pass the task kind's own array so Goose can infer the result type. Taking the result of a task that has not finished aborts the program, and so does using a handle after its task slot was reused (<code>a stale task handle was used</code>). <code>aukio::detach</code> gives up a result, and <code>aukio::join(tasks, handle)</code> waits for another task to finish.</p>
   <h3 id="cancellation">Cancellation</h3>
   <p><code>aukio::cancel(tasks, handle, 50)</code> asks a task to stop: its next wait returns <code>aukio::Err.Cancelled</code> and a well-behaved task cleans up and returns. If it has not finished after the grace period in milliseconds, the runtime kills it and frees its slot. <code>aukio::kill</code> skips the grace. <code>aukio::shutdown(tasks, 1000)</code> cancels everything and runs until the tasks are gone or the deadline passes.</p>
 </section>
 <section>
   <h2 id="waiting">Waiting, timeouts and channels</h2>
   <h3 id="timeouts">Timeouts and select</h3>
-  <p><code>aukio_timeout(2000, read_reply { c })</code> runs a child coroutine but stops it after two seconds, and gives the child frame back with a verdict. <code>aukio_select2(a, b)</code> runs two children until one finishes. Both return the finished child frames, and you read a result with Goose's <code>result()</code>. Write a nested combinator as a frame literal, <code>aukio_timeout(1000, aukio_select2 { a, b })</code>, not as a call.</p>
+  <p><code>aukio::timeout(2000, read_reply { c })</code> runs a child coroutine but stops it after two seconds, and gives the child frame back with a verdict. <code>aukio::select2(a, b)</code> runs two children until one finishes. Both return the finished child frames, and you read a result with Goose's <code>result()</code>. Write a nested combinator as a frame literal, <code>aukio::timeout(1000, aukio::select2 { a, b })</code>, not as a call.</p>
   <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>timeouts-tasks.goose</strong><button type="button" class="copy" data-copy aria-label="Copy timeouts-tasks.goose" hidden></button></div><pre tabindex="0"><code>// tasks.goose
 struct Conn { id: i64 }
 var conns: Conn[&gt;..] = [];
 
 // Stand-in for a protocol reply: takes `ms` milliseconds and returns `v`.
 coro fn read_reply(c: Conn&amp;&lt;u32 in conns&gt;) -&gt; i64 yield aukio::Waits resume aukio::Event {
-    aukio_sleep(c.id * 30);
+    aukio::sleep(c.id * 30);
     return c.id;
 }
 
 coro fn fetch_with_deadline(c: Conn&amp;&lt;u32 in conns&gt;) -&gt; bool yield aukio::Waits resume aukio::Event {
     // Run read_reply, but stop it after 2 seconds. Stopping it loses no memory,
     // because everything lasting lives in `c`, outside the frame.
-    let t = aukio_timeout(2000, read_reply { c });
+    let t = aukio::timeout(2000, read_reply { c });
     if !t.finished { print(&quot;timed out&quot;); return false; }
     print(&quot;reply length &quot;, result(t.child));
     return true;
@@ -206,14 +206,14 @@ coro fn fetch_with_deadline(c: Conn&amp;&lt;u32 in conns&gt;) -&gt; bool yield a
 
 coro fn first_of(a: Conn&amp;&lt;u32 in conns&gt;, b: Conn&amp;&lt;u32 in conns&gt;) yield aukio::Waits resume aukio::Event {
     // Resume both children; whichever finishes first wins, and the other is dropped.
-    let s = aukio_select2(read_reply { a }, read_reply { b });
+    let s = aukio::select2(read_reply { a }, read_reply { b });
     print(&quot;first reply from &quot;, if s.which == 0 { &quot;a&quot; } else { &quot;b&quot; });
 }
 
 root struct Tasks { fetches: aukio::Cell&lt;fetch_with_deadline&gt;[&gt;..] = [], firsts: aukio::Cell&lt;first_of&gt;[&gt;..] = [] }
 var tasks: Tasks = Tasks { .. };</code></pre></div>
   <h3 id="channels">Channels</h3>
-  <p>A bounded <code>aukio::Channel</code> carries values between tasks. Make it with <code>aukio::channel&lt;T&gt;(capacity)</code>, send with <code>aukio_send</code> and receive with <code>aukio_recv&lt;T&gt;</code>, whose type argument is written out. <code>aukio::close_channel</code> lets receivers drain what is left and then see it closed.</p>
+  <p>A bounded <code>aukio::Channel</code> carries values between tasks. Make it with <code>aukio::channel&lt;T&gt;(capacity)</code>, send with <code>aukio::send</code> and receive with <code>aukio::recv&lt;T&gt;</code>, whose type argument is written out. <code>aukio::close_channel</code> lets receivers drain what is left and then see it closed.</p>
   <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>channels-tasks.goose</strong><button type="button" class="copy" data-copy aria-label="Copy channels-tasks.goose" hidden></button></div><pre tabindex="0"><code>// tasks.goose
 struct Job { id: i64 }
 fn handle(job: Job) { print(&quot;job &quot;, job.id); }
@@ -221,13 +221,13 @@ fn handle(job: Job) { print(&quot;job &quot;, job.id); }
 var jobs = aukio::channel&lt;Job&gt;(64);                  // bounded; capacity fixed at construction
 
 coro fn producer() yield aukio::Waits resume aukio::Event {
-    for i in 1000 { aukio_send(jobs, Job { id: i }); }  // waits when full; T inferred from the value
+    for i in 1000 { aukio::send(jobs, Job { id: i }); }  // waits when full; T inferred from the value
     aukio::close_channel(jobs);
 }
 
 coro fn consumer() yield aukio::Waits resume aukio::Event {
     loop {
-        let r = aukio_recv&lt;Job&gt;(jobs);              // waits when empty; the type is explicit (draft 4)
+        let r = aukio::recv&lt;Job&gt;(jobs);              // waits when empty; the type is explicit (draft 4)
         guard r.ok else { return; }                 // closed and drained
         handle(r.value);
     }
@@ -236,11 +236,11 @@ coro fn consumer() yield aukio::Waits resume aukio::Event {
 root struct Tasks { producers: aukio::Cell&lt;producer&gt;[&gt;..] = [], consumers: aukio::Cell&lt;consumer&gt;[&gt;..] = [] }
 var tasks: Tasks = Tasks { .. };</code></pre></div>
   <h3 id="sync">Oneshot and notify</h3>
-  <p><code>aukio::Oneshot</code> carries one value, read with <code>aukio_recv_once</code>, and <code>aukio::Notify</code> wakes tasks that wait in <code>aukio_notified</code>. <code>aukio_join2</code> and <code>aukio_join3</code> run children until all finish, and <code>aukio_select3</code> picks the first of three. A combinator may wait on at most 8 interests across its children; nest the selects for more.</p>
+  <p><code>aukio::Oneshot</code> carries one value, read with <code>aukio::recv_once</code>, and <code>aukio::Notify</code> wakes tasks that wait in <code>aukio::notified</code>. <code>aukio::join2</code> and <code>aukio::join3</code> run children until all finish, and <code>aukio::select3</code> picks the first of three. A combinator may wait on at most 8 interests across its children; nest the selects for more.</p>
   <h3 id="timers">Timers</h3>
-  <p>Timers sit in a hierarchical wheel with one-millisecond ticks and exact nanosecond deadlines. <code>aukio_sleep_ns</code> and <code>aukio_sleep_until</code> are the precise forms, and <code>aukio_tick</code> with an <code>aukio::Missed</code> policy keeps a periodic loop on schedule when a tick is late.</p>
+  <p>Timers sit in a hierarchical wheel with one-millisecond ticks and exact nanosecond deadlines. <code>aukio::sleep_ns</code> and <code>aukio::sleep_until</code> are the precise forms, and <code>aukio::tick</code> with an <code>aukio::Missed</code> policy keeps a periodic loop on schedule when a tick is late.</p>
   <h3 id="tcp">TCP: listen, accept, read and write</h3>
-  <p>On Linux (epoll) and macOS (kqueue) the stream and listener calls are real sockets. <code>aukio::tcp_listen(addr)</code> never waits: it returns the listener, or an error such as <code>aukio::Err.AddrInUse</code>. <code>aukio_accept</code> waits for a connection, <code>aukio_read(stream, buf)</code> reads into a slice you own and returns the byte count (0 at end of file), and <code>aukio_write_all</code> writes all of a slice, waiting while the system's buffer is full. Every buffer is yours: it lives in your connection pool, outside the coroutine's frame, so an idle connection costs its pool entry plus 127 bytes of runtime memory. The server below is <code>examples/echo</code>.</p>
+  <p>On Linux (epoll) and macOS (kqueue) the stream and listener calls are real sockets. <code>aukio::tcp_listen(addr)</code> never waits: it returns the listener, or an error such as <code>aukio::Err.AddrInUse</code>. <code>aukio::accept</code> waits for a connection, <code>aukio::read(stream, buf)</code> reads into a slice you own and returns the byte count (0 at end of file), and <code>aukio::write_all</code> writes all of a slice, waiting while the system's buffer is full. Every buffer is yours: it lives in your connection pool, outside the coroutine's frame, so an idle connection costs its pool entry plus 127 bytes of runtime memory. The server below is <code>examples/echo</code>.</p>
   <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>echo-tasks.goose</strong><button type="button" class="copy" data-copy aria-label="Copy echo-tasks.goose" hidden></button></div><pre tabindex="0"><code>// tasks.goose
 import slot_pool;
 
@@ -252,9 +252,9 @@ var conns = slot_pool&lt;Conn&gt; {};
 
 coro fn serve(c: Conn&amp;&lt;u32 in conns.items&gt;) yield aukio::Waits resume aukio::Event {
     loop {
-        let r = aukio_read(c.stream, c.buf[..]);   // reads into the slice, waiting if needed
+        let r = aukio::read(c.stream, c.buf[..]);   // reads into the slice, waiting if needed
         guard r.err == aukio::Err.Ok &amp;&amp; r.n &gt; 0 else { break; }
-        let w = aukio_write_all(c.stream, c.buf[..r.n]);
+        let w = aukio::write_all(c.stream, c.buf[..r.n]);
         guard w.err == aukio::Err.Ok else { break; }
     }
     aukio::close(c.stream);
@@ -265,9 +265,9 @@ coro fn accept_loop(port: u16) yield aukio::Waits resume aukio::Event {
     let l = aukio::tcp_listen(aukio::any_v4(port));     // listen never waits: an ordinary fn
     guard l.err == aukio::Err.Ok else { print(&quot;listen failed: &quot;, l.err); return; }
     loop {
-        let a = aukio_accept(l.listener);
+        let a = aukio::accept(l.listener);
         if a.err == aukio::Err.Again { continue; }       // a peer gave up before accept: retry
-        if a.err != aukio::Err.Ok { aukio_sleep(50); continue; }   // out of fds: back off (3.13)
+        if a.err != aukio::Err.Ok { aukio::sleep(50); continue; }   // out of fds: back off (3.13)
         let ci = conns.alloc_index(Conn { stream: a.stream, .. });
         aukio::spawn_detached(tasks, serve { conns.items[ci] });
     }
@@ -277,9 +277,9 @@ root struct Tasks { servers: aukio::Cell&lt;serve&gt;[&gt;..] = [], acceptors: a
 var tasks: Tasks = Tasks { .. };</code></pre></div>
   <p>Address helpers build the <code>aukio::Addr</code> value: <code>aukio::any_v4</code>, <code>aukio::localhost_v4</code>, <code>aukio::any_v6</code>, <code>aukio::localhost_v6</code>, <code>aukio::addr_v4</code> and <code>aukio::parse_addr("10.0.0.7:5432")</code>, which also reads <code>[::1]:80</code>. Listen on port 0 and read the port back with <code>aukio::local_addr</code>. A listener on <code>any_v6</code> takes IPv6 connections only (the setting is explicit because its default differs between systems), so listen on <code>any_v4</code> as well for both. <code>aukio::set_nodelay</code> turns Nagle's algorithm off, and <code>aukio::peer_addr</code> names the other end.</p>
   <h3 id="accept-backoff">Accepting and backing off</h3>
-  <p>One task at a time waits on a listener; to share connections, hand streams over a channel. When the process runs out of descriptors, <code>aukio_accept</code> returns <code>aukio::Err.TooManyFiles</code>; on Linux the connection stays queued (macOS may drop it). The listener can still be readable, so retrying at once would spin: sleep, as the echo server does (<code>aukio_sleep(50)</code>), and accept again. A connection a peer dropped before accept is skipped inside <code>aukio_accept</code>, and <code>aukio::Err.Again</code> only means the budget ran out, so loop.</p>
+  <p>One task at a time waits on a listener; to share connections, hand streams over a channel. When the process runs out of descriptors, <code>aukio::accept</code> returns <code>aukio::Err.TooManyFiles</code>; on Linux the connection stays queued (macOS may drop it). The listener can still be readable, so retrying at once would spin: sleep, as the echo server does (<code>aukio::sleep(50)</code>), and accept again. A connection a peer dropped before accept is skipped inside <code>aukio::accept</code>, and <code>aukio::Err.Again</code> only means the budget ran out, so loop.</p>
   <h3 id="client">Connecting with a deadline</h3>
-  <p>A client makes the socket first, with <code>aukio::tcp_socket()</code>, then connects it with <code>aukio_connect(stream, addr)</code>. The socket is yours, so a deadline cannot leak it: run the connect under <code>aukio_timeout</code>, and close the stream yourself when the connect failed or the deadline passed. The example below keeps trying with a growing pause, sends a request, closes its writing half and reads the reply to the end. It runs on the simulation backend, so its output is the same on every run.</p>
+  <p>A client makes the socket first, with <code>aukio::tcp_socket()</code>, then connects it with <code>aukio::connect(stream, addr)</code>. The socket is yours, so a deadline cannot leak it: run the connect under <code>aukio::timeout</code>, and close the stream yourself when the connect failed or the deadline passed. The example below keeps trying with a growing pause, sends a request, closes its writing half and reads the reply to the end. It runs on the simulation backend, so its output is the same on every run.</p>
   <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>client-tasks.goose</strong><button type="button" class="copy" data-copy aria-label="Copy client-tasks.goose" hidden></button></div><pre tabindex="0"><code>// tasks.goose
 // A TCP client with a connect deadline, back-off and a graceful close, talking to a server in the same program over the
 // simulation backend. The same code runs against real sockets: only `use_sim` in main.goose changes.
@@ -291,17 +291,17 @@ var io: u8[128] = [0; 128];
 // Starts listening after a delay, so the client&#x27;s first attempts find nothing there. Echoes one connection until its
 // peer is done writing, then closes.
 coro fn server(port: u16, delay_ms: i64) yield aukio::Waits resume aukio::Event {
-    aukio_sleep(delay_ms);
+    aukio::sleep(delay_ms);
     let l = aukio::tcp_listen(aukio::any_v4(port));
     guard l.err == aukio::Err.Ok else { print(&quot;listen failed: &quot;, l.err); return; }
     var listener = l.listener;
-    let a = aukio_accept(listener);
+    let a = aukio::accept(listener);
     guard a.err == aukio::Err.Ok else { print(&quot;accept failed: &quot;, a.err); return; }
     var stream = a.stream;
     loop {
-        let r = aukio_read(stream, io[..64]);
+        let r = aukio::read(stream, io[..64]);
         guard r.err == aukio::Err.Ok &amp;&amp; r.n &gt; 0 else { break; }
-        let w = aukio_write_all(stream, io[..r.n]);
+        let w = aukio::write_all(stream, io[..r.n]);
         guard w.err == aukio::Err.Ok else { break; }
     }
     aukio::close(stream);
@@ -315,22 +315,22 @@ coro fn fetch(port: u16, message_len: i64) -&gt; i64 yield aukio::Waits resume a
         let o = aukio::tcp_socket();
         guard o.err == aukio::Err.Ok else { return -1; }
         var stream = o.stream;
-        let t = aukio_timeout(500, aukio_connect { stream, aukio::localhost_v4(port) });
+        let t = aukio::timeout(500, aukio::connect { stream, aukio::localhost_v4(port) });
         let e = if t.finished { result(t.child) } else { aukio::Err.TimedOut };
         if e != aukio::Err.Ok {
             // The caller owns the stream, so a failed or stopped connect is closed here.
             print(&quot;attempt &quot;, attempt, &quot; at &quot;, aukio::now() / 1000000, &quot; ms: &quot;, e);
             aukio::close(stream);
-            aukio_sleep(100 * (attempt + 1));
+            aukio::sleep(100 * (attempt + 1));
             continue;
         }
         print(&quot;connected at &quot;, aukio::now() / 1000000, &quot; ms&quot;);
-        let w = aukio_write_all(stream, io[64..64 + message_len]);
+        let w = aukio::write_all(stream, io[64..64 + message_len]);
         guard w.err == aukio::Err.Ok else { aukio::close(stream); return -1; }
         aukio::shutdown_write(stream);                    // the server sees the end of the request
         var got = 0;
         loop {
-            let r = aukio_read(stream, io[96 + got..96 + message_len]);
+            let r = aukio::read(stream, io[96 + got..96 + message_len]);
             guard r.err == aukio::Err.Ok &amp;&amp; r.n &gt; 0 else { break; }
             got += r.n;
         }
@@ -364,11 +364,11 @@ attempt 1 at 100 ms: Err.Refused
 connected at 300 ms
 echoed 13 bytes</pre></figure>
   <h3 id="close">Closing gracefully</h3>
-  <p>Closing a socket that still has unread data sends a reset, and the peer sees <code>aukio::Err.Reset</code> instead of end of file. To end a conversation cleanly, call <code>aukio::shutdown_write</code> (the peer reads what you sent, then end of file), read until your own end of file, then <code>aukio::close</code>. Writing after <code>shutdown_write</code> fails with <code>aukio::Err.Closed</code>. A write that was stopped by <code>aukio_timeout</code> or a select leaves the stream in the middle of a message: close it. <code>aukio::close_listener</code> stops listening and drops connections still queued.</p>
+  <p>Closing a socket that still has unread data sends a reset, and the peer sees <code>aukio::Err.Reset</code> instead of end of file. To end a conversation cleanly, call <code>aukio::shutdown_write</code> (the peer reads what you sent, then end of file), read until your own end of file, then <code>aukio::close</code>. Writing after <code>shutdown_write</code> fails with <code>aukio::Err.Closed</code>. A write that was stopped by <code>aukio::timeout</code> or a select leaves the stream in the middle of a message: close it. <code>aukio::close_listener</code> stops listening and drops connections still queued.</p>
   <h3 id="handlers">Handler tasks and shutting down</h3>
-  <p>A server starts one task per connection with <code>aukio::spawn_detached</code>, or keeps the handle and waits for it later: <code>aukio_join(tasks, handle)</code>, or <code>aukio_join_token(aukio::token_of(handle))</code>, which needs no type and keeps a coroutine's frame the same size however many kinds of handler it can start. <code>aukio::shutdown(tasks, deadline_ms)</code> cancels every task, lets them clean up until the deadline, kills the rest and then closes every socket and listener that is still open. A task blocked in <code>aukio_read</code> or <code>aukio_accept</code> returns <code>aukio::Err.Cancelled</code> when it is cancelled; its stream is still its own to close.</p>
+  <p>A server starts one task per connection with <code>aukio::spawn_detached</code>, or keeps the handle and waits for it later: <code>aukio::join(tasks, handle)</code>, or <code>aukio::join_token(aukio::token_of(handle))</code>, which needs no type and keeps a coroutine's frame the same size however many kinds of handler it can start. <code>aukio::shutdown(tasks, deadline_ms)</code> cancels every task, lets them clean up until the deadline, kills the rest and then closes every socket and listener that is still open. A task blocked in <code>aukio::read</code> or <code>aukio::accept</code> returns <code>aukio::Err.Cancelled</code> when it is cancelled; its stream is still its own to close.</p>
   <h3 id="platform-sockets">Platform notes</h3>
-  <p>Linux registers each socket once, edge triggered (<code>EPOLLET</code>), and macOS does the same with <code>EV_CLEAR</code>. A call tries the system call only when the cached readiness says it can succeed, so an echo round trip costs one read and one write. Writes never raise <code>SIGPIPE</code> (<code>MSG_NOSIGNAL</code> on Linux, <code>SO_NOSIGPIPE</code> on macOS, and the signal is ignored when the backend starts). Listeners reuse their address, so a restarted server does not wait out old connections; pass <code>reuse_port</code> to <code>aukio::tcp_listen</code> to let several listeners share a port. macOS has no <code>accept4</code> or <code>SOCK_NONBLOCK</code>, so Aukio sets the flags with <code>fcntl</code> and checks at start-up that they took. On macOS, a connection can take a moment to appear at <code>accept</code> after a local <code>connect</code> returns; <code>aukio_accept</code> waits for it. Windows reports <code>aukio::Err.Unsupported</code> from <code>aukio::tcp_listen</code> and <code>aukio::tcp_socket</code> for now.</p>
+  <p>Linux registers each socket once, edge triggered (<code>EPOLLET</code>), and macOS does the same with <code>EV_CLEAR</code>. A call tries the system call only when the cached readiness says it can succeed, so an echo round trip costs one read and one write. Writes never raise <code>SIGPIPE</code> (<code>MSG_NOSIGNAL</code> on Linux, <code>SO_NOSIGPIPE</code> on macOS, and the signal is ignored when the backend starts). Listeners reuse their address, so a restarted server does not wait out old connections; pass <code>reuse_port</code> to <code>aukio::tcp_listen</code> to let several listeners share a port. macOS has no <code>accept4</code> or <code>SOCK_NONBLOCK</code>, so Aukio sets the flags with <code>fcntl</code> and checks at start-up that they took. On macOS, a connection can take a moment to appear at <code>accept</code> after a local <code>connect</code> returns; <code>aukio::accept</code> waits for it. Windows reports <code>aukio::Err.Unsupported</code> from <code>aukio::tcp_listen</code> and <code>aukio::tcp_socket</code> for now.</p>
   <h3 id="measured">How it compares with Tokio</h3>
   <p>The comparison is a measurement and not a gate. <code>mise run bench -- echo</code> builds <code>benchmarks/echo</code> and a Tokio current-thread echo server, drives both with the same open-loop load generator (its latencies are measured from each request's intended send time, so a slow server is charged for the delay), and prints round-trip times, latency against request rate, CPU per request and memory with many idle connections. Run it on a quiet machine of your own; the numbers depend on it. Results from the maintainers' machine are in the <a href="https://github.com/nicodes/aukio/releases/tag/v0.2.0">v0.2.0 release notes</a>.</p>
   <p><code>mise run bench -- micro</code> compares the runtime itself with Tokio's current-thread runtime on spawn and join, channels, wake latency, timers and idle task memory, running the programs interleaved and printing medians with the spread. December 9, 2026, Aukio v0.4.0, Linux under WSL2 on a machine shared with other jobs; compare rows, not absolute values.</p>
@@ -385,39 +385,39 @@ echoed 13 bytes</pre></figure>
       <tr><td>idle sleeping task, bytes</td><td>156</td><td>392</td></tr>
     </tbody>
   </table></div>
-  <p>Aukio arms the operating system's timer for the exact earliest deadline, so timers spread over time cost more CPU than Tokio's millisecond-rounded wakeups; the wait ends on the dot, which is what simulations and game loops want. <code>aukio_wait_readable</code> lets a server wait for a connection's first byte without holding a read buffer.</p>
+  <p>Aukio arms the operating system's timer for the exact earliest deadline, so timers spread over time cost more CPU than Tokio's millisecond-rounded wakeups; the wait ends on the dot, which is what simulations and game loops want. <code>aukio::wait_readable</code> lets a server wait for a connection's first byte without holding a read buffer.</p>
   <h3 id="from-tokio">Coming from Tokio</h3>
   <div class="table-scroll"><table>
     <thead><tr><th>Tokio</th><th>Aukio</th></tr></thead>
     <tbody>
       <tr><td><code>#[tokio::main]</code></td><td><code>aukio::run(tasks)</code> in <code>main</code>; the program declares its task table</td></tr>
-      <tr><td><code>tokio::spawn</code>, <code>JoinHandle</code></td><td><code>aukio::spawn</code>, <code>aukio::Handle</code>, <code>aukio_join</code>, <code>aukio::take_result</code></td></tr>
+      <tr><td><code>tokio::spawn</code>, <code>JoinHandle</code></td><td><code>aukio::spawn</code>, <code>aukio::Handle</code>, <code>aukio::join</code>, <code>aukio::take_result</code></td></tr>
       <tr><td><code>JoinHandle::abort</code></td><td><code>aukio::cancel</code> (cooperative, with a grace period) or <code>aukio::kill</code></td></tr>
-      <tr><td><code>sleep</code>, <code>interval</code></td><td><code>aukio_sleep</code>, <code>aukio_tick</code></td></tr>
-      <tr><td><code>timeout</code></td><td><code>aukio_timeout</code>, which hands back the child's frame and whether it finished</td></tr>
-      <tr><td><code>select!</code>, <code>join!</code></td><td><code>aukio_select2</code>, <code>aukio_select3</code>, <code>aukio_join2</code>, <code>aukio_join3</code></td></tr>
-      <tr><td><code>TcpListener::bind</code>, <code>accept</code></td><td><code>aukio::tcp_listen</code>, <code>aukio_accept</code></td></tr>
-      <tr><td><code>TcpStream::connect</code></td><td><code>aukio::tcp_socket</code> and <code>aukio_connect</code>, so a timeout cannot leak the socket</td></tr>
-      <tr><td><code>AsyncRead</code>, <code>AsyncWrite</code></td><td><code>aukio_read</code>, <code>aukio_write</code>, <code>aukio_write_all</code> into slices you own</td></tr>
+      <tr><td><code>sleep</code>, <code>interval</code></td><td><code>aukio::sleep</code>, <code>aukio::tick</code></td></tr>
+      <tr><td><code>timeout</code></td><td><code>aukio::timeout</code>, which hands back the child's frame and whether it finished</td></tr>
+      <tr><td><code>select!</code>, <code>join!</code></td><td><code>aukio::select2</code>, <code>aukio::select3</code>, <code>aukio::join2</code>, <code>aukio::join3</code></td></tr>
+      <tr><td><code>TcpListener::bind</code>, <code>accept</code></td><td><code>aukio::tcp_listen</code>, <code>aukio::accept</code></td></tr>
+      <tr><td><code>TcpStream::connect</code></td><td><code>aukio::tcp_socket</code> and <code>aukio::connect</code>, so a timeout cannot leak the socket</td></tr>
+      <tr><td><code>AsyncRead</code>, <code>AsyncWrite</code></td><td><code>aukio::read</code>, <code>aukio::write</code>, <code>aukio::write_all</code> into slices you own</td></tr>
       <tr><td><code>mpsc::channel</code>, <code>oneshot</code>, <code>Notify</code></td><td><code>aukio::channel</code>, <code>aukio::Oneshot</code>, <code>aukio::Notify</code></td></tr>
       <tr><td><code>tokio::time::pause</code></td><td><code>aukio_testing::use_sim</code> with its virtual clock</td></tr>
     </tbody>
   </table></div>
-  <p>Differences that matter: every Aukio loop is single threaded; coroutines are top-level functions named <code>aukio_*</code>; buffers live in your own storage, not in the coroutine; and there is no unbounded channel.</p>
+  <p>Differences that matter: every Aukio loop is single threaded; coroutines are <code>aukio::*</code> functions; buffers live in your own storage, not in the coroutine; and there is no unbounded channel.</p>
 </section>
 <section>
   <h2 id="own-loop">Driving Aukio from your own loop</h2>
   <h3 id="three-hosts">Three ways to drive it</h3>
   <p><code>aukio::run(tasks)</code> gives Aukio the thread until no task is left: a server. <code>aukio::wait_until(tasks, deadline_ns)</code> is for an application that keeps its own loop, such as a game or a terminal UI: it runs the tasks that are ready, fires due timers and waits in the operating system until an absolute deadline, and returns an <code>aukio::Woke</code> that says how many tasks are alive and why it returned. <code>aukio::poll(tasks, max_turns)</code> is for a host that owns the wait, such as an engine's per-frame callback: it runs what is ready and polls the operating system, never blocks and stops after <code>max_turns</code> turns (128 by default).</p>
   <h3 id="deadlines">Pace with absolute deadlines</h3>
-  <p>The deadline is a reading of <code>aukio::now()</code>, not a budget. Keep the next tick's deadline in a variable and add the period to it: <code>next += period</code>, with the period exactly 1/60 s rounded to the nanosecond (16 666 667). A frame that ran late then does not push every later frame back, and the loop does not drift the way "whatever is left of 16.6 ms" does. A deadline already in the past still runs what is ready. Nothing in Goose preempts a coroutine, so <code>wait_until</code> returns no later than the deadline plus the longest single resume: tasks that run for a long time should yield often, with <code>aukio_yield_now</code>.</p>
+  <p>The deadline is a reading of <code>aukio::now()</code>, not a budget. Keep the next tick's deadline in a variable and add the period to it: <code>next += period</code>, with the period exactly 1/60 s rounded to the nanosecond (16 666 667). A frame that ran late then does not push every later frame back, and the loop does not drift the way "whatever is left of 16.6 ms" does. A deadline already in the past still runs what is ready. Nothing in Goose preempts a coroutine, so <code>wait_until</code> returns no later than the deadline plus the longest single resume: tasks that run for a long time should yield often, with <code>aukio::yield_now</code>.</p>
   <h3 id="early-wake">Waking early on input</h3>
   <p><code>wait_until</code> returns early, with <code>host</code> true, when a watched descriptor, the console, a resize or a signal reports something, and when a task calls <code>aukio::wake_host()</code>. Ready tasks run first, so an input task has read its data, and may have called <code>wake_host</code>, before the call returns. A turn-timed game steps on the key press that way instead of waiting for the next tick.</p>
   <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>gameloop-tasks.goose</strong><button type="button" class="copy" data-copy aria-label="Copy gameloop-tasks.goose" hidden></button></div><pre tabindex="0"><code>// tasks.goose: a game and its loop. The game owns its simulation and its gameplay scripts; Aukio only waits.
 //
 // A gameplay script is an ordinary Goose coroutine with the game&#x27;s own protocol (what it asks for, what it is told),
 // not an Aukio task. The game resumes it exactly once per tick, so what it does depends on the tick count and nothing
-// else: it cannot call `aukio_sleep` or any other Aukio wait (the compiler rejects it), and a replay of the same input
+// else: it cannot call `aukio::sleep` or any other Aukio wait (the compiler rejects it), and a replay of the same input
 // repeats it exactly. Aukio tasks are for what really waits: files, sockets, timers, and background work.
 struct Act { dx: i64 }
 struct Sense { speed: i64 }
@@ -454,7 +454,7 @@ fn draw_frame(tick: i64) { print(&quot;tick &quot;, tick, &quot; x &quot;, x, &q
 // Background work for an Aukio task: it runs in the time `wait_until` has before the next tick, and gives the thread
 // back at every yield.
 coro fn load(chunks: i64) yield aukio::Waits resume aukio::Event {
-    for i in chunks { aukio_yield_now(); }
+    for i in chunks { aukio::yield_now(); }
     loaded = true;
 }
 
@@ -489,7 +489,7 @@ tick 4 x 3 loaded true
 tick 5 x 3 loaded true</pre></figure>
   <h3 id="scripts-not-tasks">Gameplay scripts are not tasks</h3>
   <p>Aukio waits; the game ticks. A gameplay script (an enemy's patrol, a cutscene, "wait 30 ticks") should get exactly one update per simulation tick, so the game resumes it itself, once per tick, inside its own update. The script is an ordinary Goose coroutine with the game's own protocol, <code>yield Act resume Sense</code>, as in Goose's <code>samples/34_coro_patrol.goose</code>; its frame lives in the game's state, not in Aukio's task table. The example above does that with <code>patrol</code>.</p>
-  <p>This is deliberate. A coroutine whose yield type is the game's cannot call <code>aukio_sleep</code> or any other Aukio wait: the compiler rejects it, so wall-clock time and I/O timing cannot leak into the simulation, and a replay of the same input repeats it exactly. The game's frames are plain values, so a checkpoint is a copy, and a server can verify many replays at once because no global task table is involved. Input from the real-time side (a key, a network message, a background result) reaches the script through what the game samples at the tick boundary. Do not use <code>aukio_sleep</code> for gameplay timing; count ticks. Aukio tasks are for what really waits: input, files, sockets, presentation timers such as a cursor blink, and background work.</p>
+  <p>This is deliberate. A coroutine whose yield type is the game's cannot call <code>aukio::sleep</code> or any other Aukio wait: the compiler rejects it, so wall-clock time and I/O timing cannot leak into the simulation, and a replay of the same input repeats it exactly. The game's frames are plain values, so a checkpoint is a copy, and a server can verify many replays at once because no global task table is involved. Input from the real-time side (a key, a network message, a background result) reaches the script through what the game samples at the tick boundary. Do not use <code>aukio::sleep</code> for gameplay timing; count ticks. Aukio tasks are for what really waits: input, files, sockets, presentation timers such as a cursor blink, and background work.</p>
   <h3 id="catch-up">Fixed steps and catch-up</h3>
   <p>Aukio has no fixed-step helper. A game that wants one keeps its own accumulator, with a cap on the steps per wake and a clamp on a long pause, and calls <code>wait_until</code> for the next tick's deadline. Background tasks get the idle time before that deadline; Aukio has no time-budgeted background call.</p>
 </section>
@@ -498,11 +498,11 @@ tick 5 x 3 loaded true</pre></figure>
   <h3 id="real-backend">The real backend</h3>
   <p>Unless you call <code>aukio_testing::use_sim</code>, a program runs on the operating system: <code>aukio::run</code> sleeps in <code>epoll_wait</code> on Linux, <code>kevent</code> on macOS or <code>WaitForMultipleObjects</code> on Windows until the next timer or the next report, and the timer wheel fires on the exact deadline. <code>aukio::wait_until</code> and <code>aukio::poll</code>, described above, use the same wait. <code>aukio_testing::use_os()</code> switches back after a simulation. A 60 Hz loop stays within 1 ms at the 99th percentile of the frame interval on Linux and Windows in CI, which is the gate <code>mise run test:timing</code> checks; macOS is measured and reported but not gated, and the timing on a real Mac is not yet verified.</p>
   <h3 id="input">Waiting for input</h3>
-  <p>On Linux and macOS, <code>aukio::watch_fd(0)</code> returns an <code>aukio::Source</code> for standard input, and <code>aukio_readable(src)</code> waits until it can be read without blocking, so you then call <code>read</code> yourself; <code>aukio::unwatch</code> releases it. The wait is level-triggered: if you leave data unread it returns again at once. A task cancelled while it waits is removed cleanly. On Windows, a console is not a file descriptor: use <code>aukio::watch_console()</code>, wait with the same <code>aukio_readable</code>, and drain the console's input records after each report.</p>
+  <p>On Linux and macOS, <code>aukio::watch_fd(0)</code> returns an <code>aukio::Source</code> for standard input, and <code>aukio::readable(src)</code> waits until it can be read without blocking, so you then call <code>read</code> yourself; <code>aukio::unwatch</code> releases it. The wait is level-triggered: if you leave data unread it returns again at once. A task cancelled while it waits is removed cleanly. On Windows, a console is not a file descriptor: use <code>aukio::watch_console()</code>, wait with the same <code>aukio::readable</code>, and drain the console's input records after each report.</p>
   <h3 id="resize-signals">Resizes and signals</h3>
-  <p><code>aukio_resized()</code> returns when the terminal's window size changed. It is the window-size signal on Linux and macOS and a size check on Windows. <code>aukio_signal(signo)</code> waits for a signal on Linux and macOS, such as 2 for Ctrl+C, with several tasks free to wait on different signals. While a task waits, the signal is blocked, so it is held for the runtime instead of ending the program, and a signal that arrives between two waits is not lost. The runtime remembers the signal mask the process started with and restores a signal it blocked, so a signal the program had blocked before starting stays blocked. <code>aukio::original_signal_mask()</code> returns that mask as 128 bytes. Signals are not supported on Windows.</p>
+  <p><code>aukio::resized()</code> returns when the terminal's window size changed. It is the window-size signal on Linux and macOS and a size check on Windows. <code>aukio::signal(signo)</code> waits for a signal on Linux and macOS, such as 2 for Ctrl+C, with several tasks free to wait on different signals. While a task waits, the signal is blocked, so it is held for the runtime instead of ending the program, and a signal that arrives between two waits is not lost. The runtime remembers the signal mask the process started with and restores a signal it blocked, so a signal the program had blocked before starting stays blocked. <code>aukio::original_signal_mask()</code> returns that mask as 128 bytes. Signals are not supported on Windows.</p>
   <h3 id="with-loon">With Loon</h3>
-  <p>A terminal UI built with <a href="https://nicodes.github.io/loon/">Loon</a> and Aukio has two libraries that both want the signal mask. Tell Loon the runtime owns it: call <code>loon_terminal::external_signals(aukio::original_signal_mask().bytes[..])</code> before the first session. Loon then never blocks or consumes a signal, children it starts (<code>run_process</code>) get the original mask rather than the one Aukio holds while a task waits, and the application reports an interruption it received with <code>loon_terminal::interrupt_request</code>. Read keys with a zero timeout after <code>aukio_readable</code> reports the terminal readable, and call Loon's size refresh after <code>aukio_resized</code>. This needs Loon v0.3.0 or later. The repository's <code>tests/loon/main.goose</code> is a working program of this shape, and <code>tests/terminal/unix.goose</code> is the Aukio side alone: input, a resize, Ctrl+C and a timer waiting in one task table.</p>
+  <p>A terminal UI built with <a href="https://nicodes.github.io/loon/">Loon</a> and Aukio has two libraries that both want the signal mask. Tell Loon the runtime owns it: call <code>loon_terminal::external_signals(aukio::original_signal_mask().bytes[..])</code> before the first session. Loon then never blocks or consumes a signal, children it starts (<code>run_process</code>) get the original mask rather than the one Aukio holds while a task waits, and the application reports an interruption it received with <code>loon_terminal::interrupt_request</code>. Read keys with a zero timeout after <code>aukio::readable</code> reports the terminal readable, and call Loon's size refresh after <code>aukio::resized</code>. This needs Loon v0.3.0 or later. The repository's <code>tests/loon/main.goose</code> is a working program of this shape, and <code>tests/terminal/unix.goose</code> is the Aukio side alone: input, a resize, Ctrl+C and a timer waiting in one task table.</p>
 </section>
 <section>
   <h2 id="simulation">The simulation backend</h2>
@@ -521,9 +521,9 @@ coro fn server(s: aukio::TcpStream) -&gt; i64 yield aukio::Waits resume aukio::E
     var stream = s;
     var total = 0;
     loop {
-        let r = aukio_read(stream, io[..8]);
+        let r = aukio::read(stream, io[..8]);
         guard r.err == aukio::Err.Ok &amp;&amp; r.n &gt; 0 else { break; }
-        let w = aukio_write_all(stream, io[..r.n]);
+        let w = aukio::write_all(stream, io[..r.n]);
         guard w.err == aukio::Err.Ok else { break; }
         total += r.n;
     }
@@ -539,17 +539,17 @@ coro fn client(s: aukio::TcpStream, rounds: i64) -&gt; i64 yield aukio::Waits re
         let text = &quot;round x, hello&quot;;
         for i in text.len { io[32 + i] = text[i]; }
         io[32 + 6] = &#x27;0&#x27; + round as u8;
-        let w = aukio_write_all(stream, io[32..32 + text.len]);
+        let w = aukio::write_all(stream, io[32..32 + text.len]);
         guard w.err == aukio::Err.Ok else { break; }
         var got = 0;
         while got &lt; text.len {
-            let r = aukio_read(stream, io[48 + got..48 + text.len]);
+            let r = aukio::read(stream, io[48 + got..48 + text.len]);
             guard r.err == aukio::Err.Ok &amp;&amp; r.n &gt; 0 else { break; }
             got += r.n;
         }
         print(&quot;at &quot;, aukio::now() / 1000000, &quot; ms the client read back: &quot;, io[48..48 + got]);
         echoed += got;
-        aukio_sleep(10);
+        aukio::sleep(10);
     }
     aukio::close(stream);
     return echoed;
@@ -582,7 +582,7 @@ at 20 ms the client read back: round 2, hello
 the server echoed 42 bytes, the client read 42
 the runtime holds 0 timers, wait entries and streams</pre></figure>
   <h3 id="sim-sockets">Sockets in tests</h3>
-  <p>With the simulation backend, <code>aukio::tcp_listen</code>, <code>aukio_accept</code>, <code>aukio::tcp_socket</code> and <code>aukio_connect</code> work between the tasks of one program, with the same API and the same failure paths as real sockets, so code written against sockets is tested without them. A listener is reachable on every address by its port, and port 0 picks a free one. The extra rates in <code>aukio_testing::Faults</code> reach what pipes cannot: <code>no_files</code> makes <code>aukio_accept</code> return <code>aukio::Err.TooManyFiles</code> (so your back-off runs), <code>aborted</code> drops a connection before accept, <code>refused</code> and <code>timed_out</code> fail a connect, and <code>connect_delay_ms</code> makes every connect take virtual time, which a connect deadline then cuts off. <code>aukio_testing::stream_capacity</code> sizes each direction's buffer so writers wait for readers. <code>aukio::shutdown</code> closes the connections the simulation made, and <code>aukio_testing::held</code> then reads zero.</p>
+  <p>With the simulation backend, <code>aukio::tcp_listen</code>, <code>aukio::accept</code>, <code>aukio::tcp_socket</code> and <code>aukio::connect</code> work between the tasks of one program, with the same API and the same failure paths as real sockets, so code written against sockets is tested without them. A listener is reachable on every address by its port, and port 0 picks a free one. The extra rates in <code>aukio_testing::Faults</code> reach what pipes cannot: <code>no_files</code> makes <code>aukio::accept</code> return <code>aukio::Err.TooManyFiles</code> (so your back-off runs), <code>aborted</code> drops a connection before accept, <code>refused</code> and <code>timed_out</code> fail a connect, and <code>connect_delay_ms</code> makes every connect take virtual time, which a connect deadline then cuts off. <code>aukio_testing::stream_capacity</code> sizes each direction's buffer so writers wait for readers. <code>aukio::shutdown</code> closes the connections the simulation made, and <code>aukio_testing::held</code> then reads zero.</p>
   <p>Code outside any task can play one end of a stream: <code>aukio_testing::write(stream, data)</code> and <code>aukio_testing::read(stream, out)</code> move what the stream accepts or holds without waiting and report <code>Err.Again</code> when nothing can move. A test of a server makes a pipe with <code>aukio_testing::pipe</code>, gives one end to the server's task, writes a request into the other, runs <code>aukio::poll</code>, and reads the reply, with no task of its own for the client.</p>
 </section>
 <section>

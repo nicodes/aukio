@@ -10,31 +10,31 @@ let LATE: i64 = 200000000;
 
 coro fn sleeper(ms: i64) -> i64 yield aukio::Waits resume aukio::Event {
     let t0 = aukio::now();
-    aukio_sleep(ms);
+    aukio::sleep(ms);
     return aukio::now() - t0;
 }
 
 coro fn ordered(label: i64, ms: i64) yield aukio::Waits resume aukio::Event {
-    aukio_sleep(ms);
+    aukio::sleep(ms);
     print("woke ", label);
 }
 
 // Stands in for an input task: it hears something after `ms` and tells the host loop.
 coro fn hears(ms: i64) yield aukio::Waits resume aukio::Event {
-    aukio_sleep(ms);
+    aukio::sleep(ms);
     aukio::wake_host();
 }
 
 coro fn ticker(count: i64) -> i64 yield aukio::Waits resume aukio::Event {
     let t0 = aukio::now();
     var next = t0 + 20 * MS;
-    for i in count { next = aukio_tick(next, 20 * MS, aukio::Missed.Skip); }
+    for i in count { next = aukio::tick(next, 20 * MS, aukio::Missed.Skip); }
     return aukio::now() - t0;
 }
 
 coro fn timed_out(ms: i64, child_ms: i64) -> i64 yield aukio::Waits resume aukio::Event {
     let t0 = aukio::now();
-    let r = aukio_timeout(ms, sleeper { child_ms });
+    let r = aukio::timeout(ms, sleeper { child_ms });
     if r.finished { return 0 - 1; }
     return aukio::now() - t0;
 }

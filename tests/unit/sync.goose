@@ -11,7 +11,7 @@ var note = aukio::Notify {};
 
 coro fn producer(from: i64, count: i64) yield aukio::Waits resume aukio::Event {
     for i in count {
-        let ok = aukio_send(chan, Item { i, from });
+        let ok = aukio::send(chan, Item { i, from });
         if !ok { print("producer ", from, " stopped at ", i); return; }
     }
     print("producer ", from, " sent ", count, " at ", aukio::now() / 1000000);
@@ -20,29 +20,29 @@ coro fn producer(from: i64, count: i64) yield aukio::Waits resume aukio::Event {
 coro fn consumer(label: i64, pause_ms: i64) -> i64 yield aukio::Waits resume aukio::Event {
     var got = 0;
     loop {
-        let r = aukio_recv<Item>(chan);
+        let r = aukio::recv<Item>(chan);
         guard r.ok else { break; }
         print("consumer ", label, " got ", r.value.from, ":", r.value.id, " at ", aukio::now() / 1000000);
         got += 1;
-        if pause_ms > 0 { aukio_sleep(pause_ms); }
+        if pause_ms > 0 { aukio::sleep(pause_ms); }
     }
     print("consumer ", label, " saw close after ", got);
     return got;
 }
 
 coro fn one_recv(label: i64) yield aukio::Waits resume aukio::Event {
-    let r = aukio_recv_once<i64>(once);
+    let r = aukio::recv_once<i64>(once);
     print("oneshot receiver ", label, " ok ", r.ok, " value ", r.value);
 }
 
 coro fn notified(label: i64) -> i64 yield aukio::Waits resume aukio::Event {
-    let e = aukio_notified(note);
+    let e = aukio::notified(note);
     print("notified ", label, " ", e, " at ", aukio::now() / 1000000);
     return label;
 }
 
 coro fn closer(ms: i64) yield aukio::Waits resume aukio::Event {
-    aukio_sleep(ms);
+    aukio::sleep(ms);
     aukio::close_channel(chan);
     print("channel closed at ", aukio::now() / 1000000);
 }

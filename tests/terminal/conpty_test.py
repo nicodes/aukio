@@ -3,7 +3,7 @@
     python tests/terminal/conpty_test.py [run|native]
 
 Checks, on Windows: console input readiness through `watch_console` (typed characters wake the wait, and the task
-reads every record before waiting again), window resizes through `aukio_resized`, and timers beside both. A ConPTY
+reads every record before waiting again), window resizes through `aukio::resized`, and timers beside both. A ConPTY
 host starts the child with STARTF_USESTDHANDLES and null standard handles, or the child would inherit the host's own
 redirected handles instead of the pseudoconsole. The child is `goose run` in process, or a built executable with
 `native`.

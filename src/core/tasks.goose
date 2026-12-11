@@ -100,7 +100,7 @@ fn detail_handle_slot(index: u32, generation: u32) -> i64 {
     return slot;
 }
 
-// The untyped token of a task, for `aukio_join_token`, and for waiting on a task of any kind.
+// The untyped token of a task, for `aukio::join_token`, and for waiting on a task of any kind.
 fn token_of<T>(h: Handle<T>) -> u64 {
     let slot = detail_handle_slot(h.index, h.generation);
     return detail_make_token(detail_heads[slot].kind as i64, slot, h.generation);

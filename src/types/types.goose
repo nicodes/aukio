@@ -63,27 +63,27 @@ enum Err {
     Os { code: i32 },
 }
 
-// The result of `aukio_timeout`: the child frame as it stopped, and whether it finished before the deadline.
+// The result of `aukio::timeout`: the child frame as it stopped, and whether it finished before the deadline.
 struct Timed<T> { child: T, finished: bool }
 
-// The result of `aukio_select2`: which child finished first (0 or 1) and both frames as they stopped.
+// The result of `aukio::select2`: which child finished first (0 or 1) and both frames as they stopped.
 struct Sel2<A, B> { which: i64, a: A, b: B }
 
-// The result of `aukio_select3`: which child finished first (0, 1 or 2) and the three frames as they stopped.
+// The result of `aukio::select3`: which child finished first (0, 1 or 2) and the three frames as they stopped.
 struct Sel3<A, B, C> { which: i64, a: A, b: B, c: C }
 
-// The result of `aukio_join2`: both children, finished.
+// The result of `aukio::join2`: both children, finished.
 struct Join2<A, B> { a: A, b: B }
 
-// The result of `aukio_join3`: all three children, finished.
+// The result of `aukio::join3`: all three children, finished.
 struct Join3<A, B, C> { a: A, b: B, c: C }
 
-// What `aukio_recv` and `aukio_recv_once` return: `ok` is false when the channel is closed and drained.
+// What `aukio::recv` and `aukio::recv_once` return: `ok` is false when the channel is closed and drained.
 struct Recv<T> { ok: bool, value: T }
 
 // How `aukio::next_tick` treats ticks that were missed: `Burst` fires them back to back, `Delay` restarts the
 // period from now and `Skip` jumps to the next tick on the original grid.
 enum Missed { Burst, Delay, Skip }
 
-// What `aukio_read` and `aukio_write` return: the error and the number of bytes moved.
+// What `aukio::read` and `aukio::write` return: the error and the number of bytes moved.
 struct Io { n: i64, err: Err }

@@ -75,7 +75,7 @@ fn detail_sock_open(v6: bool) -> Opened {
 fn detail_sock_connect_start(handle: u64, addr: Addr) -> Err {
     let i = detail_source_check(handle);
     let s .= detail_sources[i];
-    detail_require(s.kind == detail_SOURCE_SOCKET, "aukio_connect: not a stream");
+    detail_require(s.kind == detail_SOURCE_SOCKET, "aukio::connect: not a stream");
     if s.connected || s.registered { return Err.Invalid; }
     let r = aukio_sys::sock_connect(s.fd, addr.v6, addr.bytes, addr.port);
     if r != 0 && r != detail_WOULD_BLOCK { return detail_sock_err(r); }
@@ -112,7 +112,7 @@ fn detail_sock_connect_finish(handle: u64) -> Err {
 fn detail_sock_try_accept(handle: u64) -> Accepted {
     let i = detail_source_check(handle);
     let l .= detail_sources[i];
-    detail_require(l.kind == detail_SOURCE_LISTENER, "aukio_accept: not a listener");
+    detail_require(l.kind == detail_SOURCE_LISTENER, "aukio::accept: not a listener");
     if l.ready & detail_READABLE == 0 { return Accepted { Err.Again, TcpStream {} }; }
     var ip:   u8[16] = [0; 16];
     var port: i64    = 0;

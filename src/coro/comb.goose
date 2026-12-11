@@ -7,12 +7,12 @@ import src.core.leaf;
 // Combinators run child coroutines inside their own frame and merge what the children wait for into one `Waits`.
 // Children are taken as `var` parameters and resumed in place; the finished frames are handed back, so read a child's
 // result with Goose's `result(...)`. A nested combinator is written as a frame literal,
-// `aukio_timeout(1000, aukio_select2 { a, b })`, not as a call (draft 19). A loser is dropped the way `kill` drops a
+// `aukio::timeout(1000, aukio::select2 { a, b })`, not as a call (draft 19). A loser is dropped the way `kill` drops a
 // task: nothing it registered survives, and nothing it holds in its frame needs freeing. Children together may wait on
 // at most eight interests.
 
 // Runs `child` but stops it when `ms` milliseconds have passed. Hands the child frame back with the verdict.
-coro fn aukio_timeout<T>(ms: i64, var child: T) -> aukio::Timed<T> yield aukio::Waits resume aukio::Event {
+coro fn aukio::timeout<T>(ms: i64, var child: T) -> aukio::Timed<T> yield aukio::Waits resume aukio::Event {
     var w0, more = resume(child, aukio::Event.Start);
     guard more else { return aukio::Timed<T> { child, true }; }
     // The limit is read once the child has first yielded: a child that finishes at once (a read that finds data) costs
@@ -33,15 +33,15 @@ coro fn aukio_timeout<T>(ms: i64, var child: T) -> aukio::Timed<T> yield aukio::
 
 // Runs two children until one finishes. Hands both frames back with the winner's number (0 or 1). The other child is
 // dropped.
-coro fn aukio_select2<A, B>(var a: A, var b: B) -> aukio::Sel2<A, B> yield aukio::Waits resume aukio::Event {
+coro fn aukio::select2<A, B>(var a: A, var b: B) -> aukio::Sel2<A, B> yield aukio::Waits resume aukio::Event {
     var wa, ma = resume(a, aukio::Event.Start);
     guard ma else { return aukio::Sel2<A, B> { 0, a, b }; }
     var wb, mb = resume(b, aukio::Event.Start);
     guard mb else { return aukio::Sel2<A, B> { 1, a, b }; }
     loop {
         var w = aukio::Waits {};
-        let na = aukio::detail_concat(w, wa, "aukio_select2: the children wait on more than 8 interests together; nest the selects");
-        aukio::detail_concat(w, wb, "aukio_select2: the children wait on more than 8 interests together; nest the selects");
+        let na = aukio::detail_concat(w, wa, "aukio::select2: the children wait on more than 8 interests together; nest the selects");
+        aukio::detail_concat(w, wb, "aukio::select2: the children wait on more than 8 interests together; nest the selects");
         w.deadline = if wa.deadline < wb.deadline { wa.deadline } else { wb.deadline };
         let ev = yield w;
         let ea, oka = aukio::detail_child_event(ev, 0, na, wa.deadline);
@@ -58,7 +58,7 @@ coro fn aukio_select2<A, B>(var a: A, var b: B) -> aukio::Sel2<A, B> yield aukio
 }
 
 // Runs three children until one finishes. Hands the frames back with the winner's number (0, 1 or 2).
-coro fn aukio_select3<A, B, C>(var a: A, var b: B, var c: C) -> aukio::Sel3<A, B, C> yield aukio::Waits resume aukio::Event {
+coro fn aukio::select3<A, B, C>(var a: A, var b: B, var c: C) -> aukio::Sel3<A, B, C> yield aukio::Waits resume aukio::Event {
     var wa, ma = resume(a, aukio::Event.Start);
     guard ma else { return aukio::Sel3<A, B, C> { 0, a, b, c }; }
     var wb, mb = resume(b, aukio::Event.Start);
@@ -67,9 +67,9 @@ coro fn aukio_select3<A, B, C>(var a: A, var b: B, var c: C) -> aukio::Sel3<A, B
     guard mc else { return aukio::Sel3<A, B, C> { 2, a, b, c }; }
     loop {
         var w = aukio::Waits {};
-        let na = aukio::detail_concat(w, wa, "aukio_select3: the children wait on more than 8 interests together; nest the selects");
-        let nb = aukio::detail_concat(w, wb, "aukio_select3: the children wait on more than 8 interests together; nest the selects");
-        aukio::detail_concat(w, wc, "aukio_select3: the children wait on more than 8 interests together; nest the selects");
+        let na = aukio::detail_concat(w, wa, "aukio::select3: the children wait on more than 8 interests together; nest the selects");
+        let nb = aukio::detail_concat(w, wb, "aukio::select3: the children wait on more than 8 interests together; nest the selects");
+        aukio::detail_concat(w, wc, "aukio::select3: the children wait on more than 8 interests together; nest the selects");
         w.deadline = wa.deadline;
         if wb.deadline < w.deadline { w.deadline = wb.deadline; }
         if wc.deadline < w.deadline { w.deadline = wc.deadline; }
@@ -93,7 +93,7 @@ coro fn aukio_select3<A, B, C>(var a: A, var b: B, var c: C) -> aukio::Sel3<A, B
 }
 
 // Runs two children to completion and hands both finished frames back.
-coro fn aukio_join2<A, B>(var a: A, var b: B) -> aukio::Join2<A, B> yield aukio::Waits resume aukio::Event {
+coro fn aukio::join2<A, B>(var a: A, var b: B) -> aukio::Join2<A, B> yield aukio::Waits resume aukio::Event {
     var wa, ma = resume(a, aukio::Event.Start);
     var wb, mb = resume(b, aukio::Event.Start);
     loop {
@@ -101,11 +101,11 @@ coro fn aukio_join2<A, B>(var a: A, var b: B) -> aukio::Join2<A, B> yield aukio:
         var w = aukio::Waits {};
         var na = 0;
         if ma {
-            na = aukio::detail_concat(w, wa, "aukio_join2: the children wait on more than 8 interests together; nest the joins");
+            na = aukio::detail_concat(w, wa, "aukio::join2: the children wait on more than 8 interests together; nest the joins");
             w.deadline = wa.deadline;
         }
         if mb {
-            aukio::detail_concat(w, wb, "aukio_join2: the children wait on more than 8 interests together; nest the joins");
+            aukio::detail_concat(w, wb, "aukio::join2: the children wait on more than 8 interests together; nest the joins");
             if wb.deadline < w.deadline { w.deadline = wb.deadline; }
         }
         let ev = yield w;
@@ -121,7 +121,7 @@ coro fn aukio_join2<A, B>(var a: A, var b: B) -> aukio::Join2<A, B> yield aukio:
 }
 
 // Runs three children to completion and hands the finished frames back.
-coro fn aukio_join3<A, B, C>(var a: A, var b: B, var c: C) -> aukio::Join3<A, B, C> yield aukio::Waits resume aukio::Event {
+coro fn aukio::join3<A, B, C>(var a: A, var b: B, var c: C) -> aukio::Join3<A, B, C> yield aukio::Waits resume aukio::Event {
     var wa, ma = resume(a, aukio::Event.Start);
     var wb, mb = resume(b, aukio::Event.Start);
     var wc, mc = resume(c, aukio::Event.Start);
@@ -131,15 +131,15 @@ coro fn aukio_join3<A, B, C>(var a: A, var b: B, var c: C) -> aukio::Join3<A, B,
         var na = 0;
         var nb = 0;
         if ma {
-            na = aukio::detail_concat(w, wa, "aukio_join3: the children wait on more than 8 interests together; nest the joins");
+            na = aukio::detail_concat(w, wa, "aukio::join3: the children wait on more than 8 interests together; nest the joins");
             w.deadline = wa.deadline;
         }
         if mb {
-            nb = aukio::detail_concat(w, wb, "aukio_join3: the children wait on more than 8 interests together; nest the joins");
+            nb = aukio::detail_concat(w, wb, "aukio::join3: the children wait on more than 8 interests together; nest the joins");
             if wb.deadline < w.deadline { w.deadline = wb.deadline; }
         }
         if mc {
-            aukio::detail_concat(w, wc, "aukio_join3: the children wait on more than 8 interests together; nest the joins");
+            aukio::detail_concat(w, wc, "aukio::join3: the children wait on more than 8 interests together; nest the joins");
             if wc.deadline < w.deadline { w.deadline = wc.deadline; }
         }
         let ev = yield w;

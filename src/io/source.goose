@@ -31,7 +31,7 @@ fn detail_is_real(kind: u8) -> bool {
 }
 
 // A descriptor or event the application watches for readiness; made by `aukio::watch_fd` or `aukio::watch_console`
-// and passed to `aukio_readable` and `aukio_writable`.
+// and passed to `aukio::readable` and `aukio::writable`.
 struct Source { source: u64 = 0 }
 
 struct detail_Source {
@@ -52,7 +52,7 @@ struct detail_Source {
     fd:     i64  = -1,
     always: bool = false,
     // Sockets: the first error the operating system reported (an errno, 0 for none), whether the stream is connected,
-    // and whether the reactor knows the descriptor. Simulated streams made by `tcp_socket` and `aukio_accept` are `net`:
+    // and whether the reactor knows the descriptor. Simulated streams made by `tcp_socket` and `aukio::accept` are `net`:
     // `shutdown` closes them with the real sockets.
     err:        i32  = 0,
     connected:  bool = false,

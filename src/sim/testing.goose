@@ -77,7 +77,7 @@ fn faults(seed: i64, rates: Faults) {
     aukio::detail_fault_delay = rates.connect_delay_ms;
 }
 
-// Sets how many bytes each direction of a connection made by `aukio_connect` holds (the default is 16384). A small
+// Sets how many bytes each direction of a connection made by `aukio::connect` holds (the default is 16384). A small
 // capacity makes writers wait for readers, as a full socket buffer does.
 fn stream_capacity(bytes: i64) {
     aukio::detail_require(bytes > 0, "aukio_testing::stream_capacity: the capacity must be positive");

@@ -80,7 +80,7 @@ fn watch_fd(fd: i32) -> Source {
     return Source { handle };
 }
 
-// Starts watching the console's input (Windows). Wait for it with `aukio_readable`; the task that wakes must read
+// Starts watching the console's input (Windows). Wait for it with `aukio::readable`; the task that wakes must read
 // and discard every pending console record (`ReadConsoleInputW`), focus, mouse and resize records included, before it
 // waits again, because a console stays signalled until its records are read. Stops the program on other systems.
 fn watch_console() -> Source {
@@ -105,7 +105,7 @@ fn unwatch(src: Source) {
 
 // The handle of the one source for signal `signo`.
 fn detail_signal_source(signo: i32) -> u64 {
-    detail_require(signo >= 1 && signo <= 64, "aukio_signal: not a signal number");
+    detail_require(signo >= 1 && signo <= 64, "aukio::signal: not a signal number");
     detail_os_ensure();
     let k = signo as i64;
     if detail_signal_handles[k] == 0 {
@@ -116,7 +116,7 @@ fn detail_signal_source(signo: i32) -> u64 {
     return detail_signal_handles[k];
 }
 
-// The handle of the source `aukio_resized` waits on: the window-size signal on Unix, the console's own event on Windows.
+// The handle of the source `aukio::resized` waits on: the window-size signal on Unix, the console's own event on Windows.
 fn detail_resize_source() -> u64 {
     detail_os_ensure();
     let sig = aukio_sys::resize_signal();

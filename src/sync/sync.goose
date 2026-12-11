@@ -32,7 +32,7 @@ fn detail_list_of(slot: u32&) -> i32 {
 }
 
 // Sends `value` unless the channel is full or closed, and wakes one receiver. Never waits and does not spend the
-// operation budget: a loop over it must yield (`aukio_yield_now`) itself.
+// operation budget: a loop over it must yield (`aukio::yield_now`) itself.
 fn try_send<T>(ch: Channel<T>&, value: T) -> bool {
     if ch.closed || ch.len >= ch.ring.cap { return false; }
     ch.ring[(ch.head + ch.len) % ch.ring.cap] = value;
@@ -86,7 +86,7 @@ fn close_once<T>(o: Oneshot<T>&) {
 // not stack. Create it with `aukio::Notify {}`.
 struct Notify { list: u32 = 0 }
 
-// Wakes the first waiter, or stores a permit for the next `aukio_notified`.
+// Wakes the first waiter, or stores a permit for the next `aukio::notified`.
 fn notify_one(n: Notify&) {
     let list = detail_list_of(n.list);
     detail_lists[list as i64].sticky = true;

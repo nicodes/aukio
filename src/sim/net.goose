@@ -6,7 +6,7 @@ import src.sim.pipe;
 
 // The simulation backend's sockets: listeners and connections between tasks of one program, with the API and the
 // failure paths of the real ones. A listener is a source of its own kind holding a queue of connections that wait to
-// be accepted; `tcp_socket` and `aukio_connect` make an in-memory stream pair and queue its far end on the listener
+// be accepted; `tcp_socket` and `aukio::connect` make an in-memory stream pair and queue its far end on the listener
 // with the port. Addresses are ignored apart from the port: every listener is reachable on every address.
 
 struct detail_Pending { listener: i32 = -1, stream: u64 = 0, seq: i64 = 0 }
@@ -114,7 +114,7 @@ fn detail_sim_oldest(l: i64) -> i64 {
 // One accept attempt on a simulated listener, with the same results as a real one.
 fn detail_sim_try_accept(handle: u64) -> Accepted {
     let i = detail_source_check(handle);
-    detail_require(detail_sources[i].kind == detail_SOURCE_SIMLISTEN, "aukio_accept: not a listener");
+    detail_require(detail_sources[i].kind == detail_SOURCE_SIMLISTEN, "aukio::accept: not a listener");
     for attempt in 16 {
         let k = detail_sim_oldest(i);
         if k < 0 {

@@ -18,9 +18,9 @@ coro fn echo(s: aukio::TcpStream, id: i64) -> i64 yield aukio::Waits resume auki
     var stream = s;
     var total = 0;
     loop {
-        let r = aukio_read(stream, io[id * 32..id * 32 + 32]);
+        let r = aukio::read(stream, io[id * 32..id * 32 + 32]);
         guard r.err == aukio::Err.Ok && r.n > 0 else { break; }
-        let w = aukio_write_all(stream, io[id * 32..id * 32 + r.n]);
+        let w = aukio::write_all(stream, io[id * 32..id * 32 + r.n]);
         guard w.err == aukio::Err.Ok else { break; }
         total += r.n;
     }
@@ -33,12 +33,12 @@ coro fn echo(s: aukio::TcpStream, id: i64) -> i64 yield aukio::Waits resume auki
 coro fn acceptor(l: aukio::TcpListener, count: i64) -> i64 yield aukio::Waits resume aukio::Event {
     var n = 0;
     while n < count {
-        let a = aukio_accept(l);
+        let a = aukio::accept(l);
         note(n, aukio::now());
         if a.err == aukio::Err.Again { continue; }
         if a.err == aukio::Err.TooManyFiles {
             backoffs += 1;
-            aukio_sleep(50);
+            aukio::sleep(50);
             continue;
         }
         guard a.err == aukio::Err.Ok else { return -1; }
@@ -53,17 +53,17 @@ coro fn client(port: u16, id: i64) -> i64 yield aukio::Waits resume aukio::Event
     let o = aukio::tcp_socket();
     guard o.err == aukio::Err.Ok else { return -2; }
     var stream = o.stream;
-    let c = aukio_connect(stream, aukio::localhost_v4(port));
+    let c = aukio::connect(stream, aukio::localhost_v4(port));
     note(id, aukio::now());
     if c != aukio::Err.Ok {
         aukio::close(stream);
         return -1;
     }
-    let w = aukio_write_all(stream, io[256..256 + MESSAGE.len]);
+    let w = aukio::write_all(stream, io[256..256 + MESSAGE.len]);
     guard w.err == aukio::Err.Ok else { aukio::close(stream); return -3; }
     var got = 0;
     while got < MESSAGE.len {
-        let r = aukio_read(stream, io[320 + got..320 + MESSAGE.len]);
+        let r = aukio::read(stream, io[320 + got..320 + MESSAGE.len]);
         guard r.err == aukio::Err.Ok && r.n > 0 else { break; }
         got += r.n;
     }
@@ -74,7 +74,7 @@ coro fn client(port: u16, id: i64) -> i64 yield aukio::Waits resume aukio::Event
 coro fn connect_only(port: u16) -> aukio::Err yield aukio::Waits resume aukio::Event {
     let o = aukio::tcp_socket();
     var stream = o.stream;
-    let c = aukio_connect(stream, aukio::localhost_v4(port));
+    let c = aukio::connect(stream, aukio::localhost_v4(port));
     aukio::close(stream);
     return c;
 }
@@ -83,29 +83,29 @@ coro fn connect_only(port: u16) -> aukio::Err yield aukio::Waits resume aukio::E
 coro fn connect_with_deadline(port: u16, ms: i64) -> bool yield aukio::Waits resume aukio::Event {
     let o = aukio::tcp_socket();
     var stream = o.stream;
-    let t = aukio_timeout(ms, aukio_connect { stream, aukio::localhost_v4(port) });
+    let t = aukio::timeout(ms, aukio::connect { stream, aukio::localhost_v4(port) });
     if t.finished { print("connected: ", result(t.child)); }
     aukio::close(stream);
     return t.finished;
 }
 
 coro fn waiting_acceptor(l: aukio::TcpListener) -> aukio::Err yield aukio::Waits resume aukio::Event {
-    let a = aukio_accept(l);
+    let a = aukio::accept(l);
     return a.err;
 }
 
-// aukio_wait_readable on a simulated stream: it waits while the inbox is empty, ends when bytes arrive and when the peer closes.
+// aukio::wait_readable on a simulated stream: it waits while the inbox is empty, ends when bytes arrive and when the peer closes.
 coro fn quiet_reader(l: aukio::TcpListener) -> i64 yield aukio::Waits resume aukio::Event {
-    let a = aukio_accept(l);
+    let a = aukio::accept(l);
     guard a.err == aukio::Err.Ok else { return -1; }
     var stream = a.stream;
-    let quiet = aukio_wait_readable(stream, 5);
+    let quiet = aukio::wait_readable(stream, 5);
     print("wait_readable while nothing was sent: ", quiet);
-    let first = aukio_wait_readable(stream, -1);
-    let r = aukio_read(stream, io[0..32]);
+    let first = aukio::wait_readable(stream, -1);
+    let r = aukio::read(stream, io[0..32]);
     print("wait_readable with data: ", first, ", read ", r.n);
-    let again = aukio_wait_readable(stream, 1000);
-    let r2 = aukio_read(stream, io[0..32]);
+    let again = aukio::wait_readable(stream, 1000);
+    let r2 = aukio::read(stream, io[0..32]);
     print("wait_readable after close: ", again, ", read ", r2.n, " ", r2.err);
     aukio::close(stream);
     return r.n;
@@ -114,10 +114,10 @@ coro fn quiet_reader(l: aukio::TcpListener) -> i64 yield aukio::Waits resume auk
 coro fn late_writer(port: u16) yield aukio::Waits resume aukio::Event {
     let o = aukio::tcp_socket();
     var stream = o.stream;
-    aukio_connect(stream, aukio::localhost_v4(port));
-    aukio_sleep(20);
-    aukio_write_all(stream, io[256..263]);
-    aukio_sleep(20);
+    aukio::connect(stream, aukio::localhost_v4(port));
+    aukio::sleep(20);
+    aukio::write_all(stream, io[256..263]);
+    aukio::sleep(20);
     aukio::close(stream);
 }
 

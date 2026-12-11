@@ -4,48 +4,48 @@ let SPINS: i64 = 100;
 
 coro fn spin_a() -> i64 yield aukio::Waits resume aukio::Event {
     var ballast: u8[16] = [0; 16];
-    for i in SPINS { aukio_yield_now(); ballast[i % 16] += 1; }
+    for i in SPINS { aukio::yield_now(); ballast[i % 16] += 1; }
     return ballast[0];
 }
 
 coro fn spin_b() -> i64 yield aukio::Waits resume aukio::Event {
     var ballast: u8[128] = [0; 128];
-    for i in SPINS { aukio_yield_now(); ballast[i % 128] += 1; }
+    for i in SPINS { aukio::yield_now(); ballast[i % 128] += 1; }
     return ballast[0];
 }
 
 coro fn spin_c() -> i64 yield aukio::Waits resume aukio::Event {
     var ballast: u8[1024] = [0; 1024];
-    for i in SPINS { aukio_yield_now(); ballast[i % 1024] += 1; }
+    for i in SPINS { aukio::yield_now(); ballast[i % 1024] += 1; }
     return ballast[0];
 }
 
 coro fn spin_d() -> i64 yield aukio::Waits resume aukio::Event {
     var ballast: u8[4096] = [0; 4096];
-    for i in SPINS { aukio_yield_now(); ballast[i % 4096] += 1; }
+    for i in SPINS { aukio::yield_now(); ballast[i % 4096] += 1; }
     return ballast[0];
 }
 
 coro fn spin_e() -> i64 yield aukio::Waits resume aukio::Event {
     var ballast: u8[16384] = [0; 16384];
-    for i in SPINS { aukio_yield_now(); ballast[i % 16384] += 1; }
+    for i in SPINS { aukio::yield_now(); ballast[i % 16384] += 1; }
     return ballast[0];
 }
 
 // The same spinner inside one, two and three nested combinators: the frame grows by the children's frames, and every
 // resume passes through each level.
 coro fn nest_1() -> bool yield aukio::Waits resume aukio::Event {
-    let t = aukio_timeout(1000000, spin_a {});
+    let t = aukio::timeout(1000000, spin_a {});
     return t.finished;
 }
 
 coro fn nest_2() -> i64 yield aukio::Waits resume aukio::Event {
-    let t = aukio_timeout(1000000, aukio_select2 { spin_a {}, spin_a {} });
+    let t = aukio::timeout(1000000, aukio::select2 { spin_a {}, spin_a {} });
     return result(t.child).which;
 }
 
 coro fn nest_3() -> i64 yield aukio::Waits resume aukio::Event {
-    let t = aukio_timeout(1000000, aukio_select2 { aukio_timeout { 1000000, spin_a {} }, spin_a {} });
+    let t = aukio::timeout(1000000, aukio::select2 { aukio::timeout { 1000000, spin_a {} }, spin_a {} });
     return result(t.child).which;
 }
 

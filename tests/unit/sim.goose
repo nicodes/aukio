@@ -19,10 +19,10 @@ coro fn server(s: aukio::TcpStream) -> i64 yield aukio::Waits resume aukio::Even
     var stream = s;
     var total = 0;
     loop {
-        let r = aukio_read(stream, io[..16]);
+        let r = aukio::read(stream, io[..16]);
         note(r.n, aukio::now());
         guard r.err == aukio::Err.Ok && r.n > 0 else { print("server stops: ", r.err, " n ", r.n); break; }
-        let w = aukio_write_all(stream, io[..r.n]);
+        let w = aukio::write_all(stream, io[..r.n]);
         guard w.err == aukio::Err.Ok else { print("server write failed: ", w.err); break; }
         total += r.n;
     }
@@ -31,7 +31,7 @@ coro fn server(s: aukio::TcpStream) -> i64 yield aukio::Waits resume aukio::Even
 }
 
 coro fn sender(s: aukio::TcpStream) -> aukio::Err yield aukio::Waits resume aukio::Event {
-    let w = aukio_write_all(s, io[64..64 + MESSAGE.len]);
+    let w = aukio::write_all(s, io[64..64 + MESSAGE.len]);
     note(w.n, aukio::now());
     return w.err;
 }
@@ -39,7 +39,7 @@ coro fn sender(s: aukio::TcpStream) -> aukio::Err yield aukio::Waits resume auki
 coro fn receiver(s: aukio::TcpStream, want: i64) -> i64 yield aukio::Waits resume aukio::Event {
     var got = 0;
     while got < want {
-        let r = aukio_read(s, io[32..48]);
+        let r = aukio::read(s, io[32..48]);
         note(r.n, aukio::now());
         guard r.err == aukio::Err.Ok && r.n > 0 else { return got; }
         reply.append(io[32..32 + r.n]);
@@ -50,13 +50,13 @@ coro fn receiver(s: aukio::TcpStream, want: i64) -> i64 yield aukio::Waits resum
 
 coro fn client(s: aukio::TcpStream) -> i64 yield aukio::Waits resume aukio::Event {
     var stream = s;
-    let j = aukio_join2(sender { stream }, receiver { stream, MESSAGE.len });
+    let j = aukio::join2(sender { stream }, receiver { stream, MESSAGE.len });
     let sent = result(j.a);
     let got = result(j.b);
     print("client sent ", sent, ", received ", got, " bytes");
     aukio::shutdown_write(stream);
     // The server sees end of file, closes, and the client then sees end of file too.
-    let tail = aukio_read(stream, io[32..48]);
+    let tail = aukio::read(stream, io[32..48]);
     print("client after the server closed: n ", tail.n, " err ", tail.err);
     aukio::close(stream);
     return got;
@@ -66,7 +66,7 @@ coro fn client(s: aukio::TcpStream) -> i64 yield aukio::Waits resume aukio::Even
 coro fn reader(s: aukio::TcpStream) -> aukio::Err yield aukio::Waits resume aukio::Event {
     var stream = s;
     loop {
-        let r = aukio_read(stream, io[..16]);
+        let r = aukio::read(stream, io[..16]);
         if r.err != aukio::Err.Ok { return r.err; }
         if r.n == 0 { return aukio::Err.Closed; }
     }
@@ -75,9 +75,9 @@ coro fn reader(s: aukio::TcpStream) -> aukio::Err yield aukio::Waits resume auki
 coro fn writer(s: aukio::TcpStream, ms: i64) -> aukio::Err yield aukio::Waits resume aukio::Event {
     var stream = s;
     loop {
-        let w = aukio_write(stream, "ping");
+        let w = aukio::write(stream, "ping");
         if w.err != aukio::Err.Ok { return w.err; }
-        aukio_sleep(ms);
+        aukio::sleep(ms);
     }
 }
 

@@ -3,7 +3,7 @@ import aukio from "../..";
 import platform.aukio;
 
 coro fn slow() -> i64 yield aukio::Waits resume aukio::Event {
-    aukio_sleep(10);
+    aukio::sleep(10);
     return 7;
 }
 

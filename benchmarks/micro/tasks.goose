@@ -8,7 +8,7 @@ var fired:     i64 = 0;
 var last_fire: i64 = 0;
 
 coro fn child(x: i64) -> i64 yield aukio::Waits resume aukio::Event {
-    if false { aukio_yield_now(); }
+    if false { aukio::yield_now(); }
     return x + 1;
 }
 
@@ -24,7 +24,7 @@ coro fn bench_spawn() yield aukio::Waits resume aukio::Event {
     while done < n_total {
         for i in batch { handles.push(aukio::spawn(tasks, child { i })); }
         for i in batch {
-            aukio_join(tasks, handles[i]);
+            aukio::join(tasks, handles[i]);
             sum += aukio::take_result(tasks.children, handles[i]);
         }
         handles.clear();
@@ -39,7 +39,7 @@ coro fn bench_spawn_seq() yield aukio::Waits resume aukio::Event {
     let started = clock_ns();
     for i in n_total {
         let h = aukio::spawn(tasks, child { i });
-        aukio_join(tasks, h);
+        aukio::join(tasks, h);
         sum += aukio::take_result(tasks.children, h);
     }
     let took = clock_ns() - started;
@@ -48,7 +48,7 @@ coro fn bench_spawn_seq() yield aukio::Waits resume aukio::Event {
 
 coro fn sleeper(deadline: i64) yield aukio::Waits resume aukio::Event {
     armed += 1;
-    aukio_sleep_until(deadline);
+    aukio::sleep_until(deadline);
     fired += 1;
     last_fire = clock_ns();
 }
@@ -61,16 +61,16 @@ coro fn bench_timers() yield aukio::Waits resume aukio::Event {
     let base = aukio::now() + lead;
     let os_base = clock_ns() + lead;
     for i in n_total { aukio::spawn_detached(tasks, sleeper { base + ((i * 7919) % n_total) * (spread_ms * 1000000 / n_total) }); }
-    while armed < n_total { aukio_yield_now(); }
+    while armed < n_total { aukio::yield_now(); }
     let armed_at = clock_ns();
-    while fired < n_total { aukio_sleep(100); }
+    while fired < n_total { aukio::sleep(100); }
     print("timers ", n_total, " arm ", (armed_at - started) / n_total, " ns/op, fire ", (last_fire - os_base) / n_total, " ns/op");
 }
 
 var chan = aukio::channel<i64>(64);
 
 coro fn chan_producer() yield aukio::Waits resume aukio::Event {
-    for i in n_total { aukio_send(chan, i); }
+    for i in n_total { aukio::send(chan, i); }
     aukio::close_channel(chan);
 }
 
@@ -78,7 +78,7 @@ coro fn chan_consumer() -> i64 yield aukio::Waits resume aukio::Event {
     var sum: i64 = 0;
     let started = clock_ns();
     loop {
-        let r = aukio_recv<i64>(chan);
+        let r = aukio::recv<i64>(chan);
         guard r.ok else { break; }
         sum += r.value;
     }
@@ -99,7 +99,7 @@ coro fn ping_side_a() yield aukio::Waits resume aukio::Event {
     let started = clock_ns();
     for i in n_total {
         aukio::notify_one(ping_b);
-        aukio_notified(ping_a);
+        aukio::notified(ping_a);
     }
     let took = clock_ns() - started;
     print("pingpong ", n_total, " ", took / n_total, " ns/round trip");
@@ -107,7 +107,7 @@ coro fn ping_side_a() yield aukio::Waits resume aukio::Event {
 
 coro fn ping_side_b() yield aukio::Waits resume aukio::Event {
     for i in n_total {
-        aukio_notified(ping_b);
+        aukio::notified(ping_b);
         aukio::notify_one(ping_a);
     }
 }
@@ -119,14 +119,14 @@ coro fn bench_pingpong() yield aukio::Waits resume aukio::Event {
 
 coro fn idler() yield aukio::Waits resume aukio::Event {
     armed += 1;
-    aukio_sleep(3600000);
+    aukio::sleep(3600000);
 }
 
 coro fn bench_idle() yield aukio::Waits resume aukio::Event {
     for i in n_total { aukio::spawn_detached(tasks, idler {}); }
-    while armed < n_total { aukio_yield_now(); }
+    while armed < n_total { aukio::yield_now(); }
     print("idle ", n_total, " ready");
-    aukio_sleep(4000);
+    aukio::sleep(4000);
 }
 
 root struct Tasks {

@@ -2,7 +2,7 @@
 //
 // A gameplay script is an ordinary Goose coroutine with the game's own protocol (what it asks for, what it is told),
 // not an Aukio task. The game resumes it exactly once per tick, so what it does depends on the tick count and nothing
-// else: it cannot call `aukio_sleep` or any other Aukio wait (the compiler rejects it), and a replay of the same input
+// else: it cannot call `aukio::sleep` or any other Aukio wait (the compiler rejects it), and a replay of the same input
 // repeats it exactly. Aukio tasks are for what really waits: files, sockets, timers, and background work.
 struct Act { dx: i64 }
 struct Sense { speed: i64 }
@@ -39,7 +39,7 @@ fn draw_frame(tick: i64) { print("tick ", tick, " x ", x, " loaded ", loaded); }
 // Background work for an Aukio task: it runs in the time `wait_until` has before the next tick, and gives the thread
 // back at every yield.
 coro fn load(chunks: i64) yield aukio::Waits resume aukio::Event {
-    for i in chunks { aukio_yield_now(); }
+    for i in chunks { aukio::yield_now(); }
     loaded = true;
 }
 

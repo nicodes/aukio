@@ -19,7 +19,7 @@ fn detail_source_err(ev: aukio::Event, readiness_mask: u8) -> aukio::Err {
 // still there, however little the caller reads, and the caller does its own reads. One task may wait to read a source
 // at a time. Returns `Err.Reset` when the source was removed or failed, and `Err.Cancelled` when the task is asked to
 // stop.
-coro fn aukio_readable(src: aukio::Source) -> aukio::Err yield aukio::Waits resume aukio::Event {
+coro fn aukio::readable(src: aukio::Source) -> aukio::Err yield aukio::Waits resume aukio::Event {
     if aukio::detail_take_cancel() { return aukio::Err.Cancelled; }
     var w = aukio::Waits {};
     w.items.push(aukio::Interest.Readable { src.source });
@@ -27,8 +27,8 @@ coro fn aukio_readable(src: aukio::Source) -> aukio::Err yield aukio::Waits resu
     return detail_source_err(ev, aukio::detail_READABLE | aukio::detail_READ_CLOSED);
 }
 
-// Waits until the watched descriptor `src` accepts data. Level triggered, like `aukio_readable`.
-coro fn aukio_writable(src: aukio::Source) -> aukio::Err yield aukio::Waits resume aukio::Event {
+// Waits until the watched descriptor `src` accepts data. Level triggered, like `aukio::readable`.
+coro fn aukio::writable(src: aukio::Source) -> aukio::Err yield aukio::Waits resume aukio::Event {
     if aukio::detail_take_cancel() { return aukio::Err.Cancelled; }
     var w = aukio::Waits {};
     w.items.push(aukio::Interest.Writable { src.source });
@@ -39,14 +39,14 @@ coro fn aukio_writable(src: aukio::Source) -> aukio::Err yield aukio::Waits resu
 // Waits for the terminal to be resized: the window-size signal on Unix, a change of the console's window size on
 // Windows. The signal is blocked only while a task waits here, so a resize between two waits is not reported: read
 // the size after each wait, and again before the next. One task may wait at a time.
-coro fn aukio_resized() -> aukio::Err yield aukio::Waits resume aukio::Event {
-    return aukio_readable(aukio::Source { aukio::detail_resize_source() });
+coro fn aukio::resized() -> aukio::Err yield aukio::Waits resume aukio::Event {
+    return aukio::readable(aukio::Source { aukio::detail_resize_source() });
 }
 
 // Waits for the Unix signal `signo` (for example 2, interrupt, or 15, terminate). The signal is blocked from the
 // moment a task starts waiting until the wait ends, so it cannot kill the program meanwhile; with no task waiting it
 // has its usual effect. One task may wait for a signal at a time. On Windows it stops the program: console control
 // events are not supported yet.
-coro fn aukio_signal(signo: i32) -> aukio::Err yield aukio::Waits resume aukio::Event {
-    return aukio_readable(aukio::Source { aukio::detail_signal_source(signo) });
+coro fn aukio::signal(signo: i32) -> aukio::Err yield aukio::Waits resume aukio::Event {
+    return aukio::readable(aukio::Source { aukio::detail_signal_source(signo) });
 }

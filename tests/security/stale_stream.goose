@@ -5,7 +5,7 @@ import platform.aukio;
 var io: u8[8] = [0; 8];
 
 coro fn read_it(s: aukio::TcpStream) -> i64 yield aukio::Waits resume aukio::Event {
-    let r = aukio_read(s, io[..]);
+    let r = aukio::read(s, io[..]);
     return r.n;
 }
 
