@@ -11,7 +11,7 @@ name: Consumer gate (reusable)
 #   3. runs the consumer's own setup, `mise run test:lint` (format, type-check of every program) and
 #      `mise run test:unit` (the fast unit group), on Linux only.
 # Consumers run in parallel with a 20-minute budget each. Private consumers need the `consumer_token` secret (a
-# read-only token for them); without it they are reported as not reached and skipped, never silently passed.
+# read-only token for them); without it they are skipped with a warning and a summary line, never passed.
 
 on:
   workflow_call:
@@ -51,6 +51,7 @@ jobs:
         env:
           LIBRARY: ${{ inputs.library }}
           CANDIDATE: ${{ inputs.candidate }}
+          HAVE_TOKEN: ${{ secrets.consumer_token != '' }}
         run: |
           python3 - <<'PY'
           import json, os, re, sys
@@ -81,8 +82,17 @@ jobs:
               sys.exit(f"unknown library {library!r}: add it to the graph in consumer-gate.yml")
           if not re.fullmatch(r"[0-9a-f]{40}", candidate):
               sys.exit(f"candidate must be a full lowercase commit SHA, got {candidate!r}")
-          include = [{"consumer": name, "repository": REPOSITORIES[name][0], "private": REPOSITORIES[name][1]}
-                     for name in CONSUMERS[library]]
+          have_token = os.environ["HAVE_TOKEN"] == "true"
+          include = []
+          for name in CONSUMERS[library]:
+              repository, private = REPOSITORIES[name]
+              if private and not have_token:
+                  # Skipped, never passed: the warning and the summary name what was NOT checked.
+                  print(f"::warning title=Consumer NOT checked::{name} is private and needs CONSUMER_GATE_TOKEN; it was not built against the candidate")
+                  with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                      summary.write(f"- **{name} NOT checked (needs CONSUMER_GATE_TOKEN)**\n")
+                  continue
+              include.append({"consumer": name, "repository": repository})
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"matrix={json.dumps({'include': include})}\n")
               out.write(f"count={len(include)}\n")
@@ -99,23 +109,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
-      - name: Reach the consumer
-        id: reach
-        shell: bash
-        env:
-          PRIVATE: ${{ matrix.private }}
-          TOKEN: ${{ secrets.consumer_token }}
-        run: |
-          if [[ "$PRIVATE" == "true" && -z "$TOKEN" ]]; then
-            echo "reached=false" >> "$GITHUB_OUTPUT"
-            echo "::warning title=Consumer not reached::${{ matrix.repository }} is private and this repository has no consumer_token secret, so it was NOT built against the candidate."
-            echo "- **${{ matrix.consumer }}**: private, not reached (no \`CONSUMER_GATE_TOKEN\` secret)" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "reached=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Check out the consumer
-        if: steps.reach.outputs.reached == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ${{ matrix.repository }}
@@ -123,7 +117,6 @@ jobs:
           persist-credentials: false
 
       - name: Fetch the candidate
-        if: steps.reach.outputs.reached == 'true'
         shell: bash
         env:
           LIBRARY: ${{ inputs.library }}
@@ -137,7 +130,6 @@ jobs:
           test "$(git -C "$dir" rev-parse HEAD)" = "$CANDIDATE"
 
       - name: Point the consumer at the candidate
-        if: steps.reach.outputs.reached == 'true'
         shell: bash
         env:
           LIBRARY: ${{ inputs.library }}
@@ -199,16 +191,15 @@ jobs:
 
       # Hosted runners sometimes get a 403 from the Microsoft apt source, which fails the consumers' `apt-get update`.
       - name: Drop the Microsoft apt source
-        if: steps.reach.outputs.reached == 'true'
         shell: bash
         run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
 
       - name: Toolchain (the consumer's own action)
-        if: steps.reach.outputs.reached == 'true' && hashFiles('.github/actions/toolchain/action.yml') != ''
+        if: hashFiles('.github/actions/toolchain/action.yml') != ''
         uses: ./.github/actions/toolchain
 
       - name: Toolchain (Mise)
-        if: steps.reach.outputs.reached == 'true' && hashFiles('.github/actions/toolchain/action.yml') == ''
+        if: hashFiles('.github/actions/toolchain/action.yml') == ''
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           version: "2026.11.7"
@@ -216,22 +207,20 @@ jobs:
           install: false
 
       - name: Set up (Mise)
-        if: steps.reach.outputs.reached == 'true' && hashFiles('.github/actions/toolchain/action.yml') == ''
+        if: hashFiles('.github/actions/toolchain/action.yml') == ''
         shell: bash
         run: mise run setup
 
       - name: Type-check and lint against the candidate
-        if: steps.reach.outputs.reached == 'true'
         shell: bash
         run: mise run test:lint
 
       - name: Fast unit group against the candidate
-        if: steps.reach.outputs.reached == 'true'
         shell: bash
         run: mise run test:unit
 
       - name: Record
-        if: steps.reach.outputs.reached == 'true' && success()
+        if: success()
         shell: bash
         env:
           INPUT_CANDIDATE: ${{ inputs.candidate }}
