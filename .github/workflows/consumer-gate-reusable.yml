@@ -197,6 +197,12 @@ jobs:
           print(f"rewrote {changed} import lines ({pinned} name {library}) to the candidate")
           PY
 
+      # Hosted runners sometimes get a 403 from the Microsoft apt source, which fails the consumers' `apt-get update`.
+      - name: Drop the Microsoft apt source
+        if: steps.reach.outputs.reached == 'true'
+        shell: bash
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+
       - name: Toolchain (the consumer's own action)
         if: steps.reach.outputs.reached == 'true' && hashFiles('.github/actions/toolchain/action.yml') != ''
         uses: ./.github/actions/toolchain
