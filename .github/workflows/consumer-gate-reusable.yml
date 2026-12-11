@@ -227,6 +227,9 @@ jobs:
       - name: Record
         if: steps.reach.outputs.reached == 'true' && success()
         shell: bash
-        run: echo "- **${{ matrix.consumer }}**: builds and passes against ${{ inputs.library }} ${INPUT_CANDIDATE:0:12}" >> "$GITHUB_STEP_SUMMARY"
         env:
           INPUT_CANDIDATE: ${{ inputs.candidate }}
+          LIBRARY: ${{ inputs.library }}
+          CONSUMER: ${{ matrix.consumer }}
+        run: |
+          echo "- **${CONSUMER}**: builds and passes against ${LIBRARY} ${INPUT_CANDIDATE:0:12}" >> "$GITHUB_STEP_SUMMARY"
