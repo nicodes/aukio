@@ -1,0 +1,241 @@
+name: Consumer gate (reusable)
+
+# Reusable. Builds every known in-fleet consumer of a Goose library against a release candidate, so a release that
+# breaks a downstream user is stopped before its tag is published. Each library's own `consumer-gate.yml` calls this
+# file with `library` and `candidate` (a full commit SHA); the fleet's dependency graph lives here, in one place.
+#
+# For each consumer the job
+#   1. checks out the consumer's default branch,
+#   2. rewrites the root-file import pins of the library to the candidate commit, and pins the libraries the
+#      candidate itself requires to the versions it names (so a wrong version in a release fails here),
+#   3. runs the consumer's own setup, `mise run test:lint` (format, type-check of every program) and
+#      `mise run test:unit` (the fast unit group), on Linux only.
+# Consumers run in parallel with a 20-minute budget each. Private consumers need the `consumer_token` secret (a
+# read-only token for them); without it they are reported as not reached and skipped, never silently passed.
+
+on:
+  workflow_call:
+    inputs:
+      library:
+        description: The library being released, as its repository name under nicodes (for example puffin)
+        type: string
+        required: true
+      candidate:
+        description: The full 40-character commit SHA of the release candidate
+        type: string
+        required: true
+    secrets:
+      consumer_token:
+        description: Optional read-only token for private consumer repositories (contents read)
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  MISE_LOCKED: "true"
+  AUKIO_NATIVE: "0"
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - name: Look up the consumers
+        id: plan
+        shell: bash
+        env:
+          LIBRARY: ${{ inputs.library }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+
+          # Who imports whom, from the pins in each consumer's root files (December 2026). Edit here when a repository
+          # starts or stops importing a library; the rewrite step fails when a listed consumer no longer imports it.
+          CONSUMERS = {
+              "aukio": ["puffin", "aukio-postgres", "aukio-goose-tls", "termcade", "termcade-be"],
+              "puffin": ["termcade-be"],
+              "aukio-postgres": ["termcade-be"],
+              "aukio-goose-tls": [],
+              "goose-tls": ["aukio-goose-tls", "goose-clerk", "termcade", "termcade-be"],
+              "goose-clerk": ["termcade", "termcade-be"],
+              "loon": ["termcade", "termcade-be"],
+              "emden": ["termcade", "termcade-be"],
+              "gabble": ["termcade"],
+          }
+          REPOSITORIES = {
+              "puffin": ("nicodes/puffin", False),
+              "aukio-postgres": ("nicodes/aukio-postgres", False),
+              "aukio-goose-tls": ("nicodes/aukio-goose-tls", False),
+              "goose-clerk": ("nicodes/goose-clerk", False),
+              "termcade": ("aviorstudio/termcade", False),
+              "termcade-be": ("aviorstudio/termcade-be", True),
+          }
+          library, candidate = os.environ["LIBRARY"], os.environ["CANDIDATE"]
+          if library not in CONSUMERS:
+              sys.exit(f"unknown library {library!r}: add it to the graph in consumer-gate.yml")
+          if not re.fullmatch(r"[0-9a-f]{40}", candidate):
+              sys.exit(f"candidate must be a full lowercase commit SHA, got {candidate!r}")
+          include = [{"consumer": name, "repository": REPOSITORIES[name][0], "private": REPOSITORIES[name][1]}
+                     for name in CONSUMERS[library]]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"matrix={json.dumps({'include': include})}\n")
+              out.write(f"count={len(include)}\n")
+          print(f"{library} @ {candidate}: {[row['consumer'] for row in include] or 'no consumers'}")
+          PY
+
+  gate:
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    name: "Consumer ${{ matrix.consumer }} (linux-x64)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Reach the consumer
+        id: reach
+        shell: bash
+        env:
+          PRIVATE: ${{ matrix.private }}
+          TOKEN: ${{ secrets.consumer_token }}
+        run: |
+          if [[ "$PRIVATE" == "true" && -z "$TOKEN" ]]; then
+            echo "reached=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Consumer not reached::${{ matrix.repository }} is private and this repository has no consumer_token secret, so it was NOT built against the candidate."
+            echo "- **${{ matrix.consumer }}**: private, not reached (no \`CONSUMER_GATE_TOKEN\` secret)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "reached=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out the consumer
+        if: steps.reach.outputs.reached == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ matrix.repository }}
+          token: ${{ secrets.consumer_token || github.token }}
+          persist-credentials: false
+
+      - name: Fetch the candidate
+        if: steps.reach.outputs.reached == 'true'
+        shell: bash
+        env:
+          LIBRARY: ${{ inputs.library }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/candidate"
+          git init --quiet "$dir"
+          git -C "$dir" fetch --quiet --depth 1 "https://github.com/nicodes/${LIBRARY}.git" "$CANDIDATE"
+          git -C "$dir" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+          test "$(git -C "$dir" rev-parse HEAD)" = "$CANDIDATE"
+
+      - name: Point the consumer at the candidate
+        if: steps.reach.outputs.reached == 'true'
+        shell: bash
+        env:
+          LIBRARY: ${{ inputs.library }}
+          CANDIDATE: ${{ inputs.candidate }}
+          CANDIDATE_DIR: ${{ runner.temp }}/candidate
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, sys
+
+          library, candidate = os.environ["LIBRARY"], os.environ["CANDIDATE"]
+          # `import name from "github.com/owner/repo@ref";` or `import name from "owner/repo@ref";`
+          IMPORT = re.compile(r'^(\s*import\s+\w+\s+from\s+")((?:github\.com/)?(?:nicodes|aviorstudio)/)([A-Za-z0-9_.-]+)@([^"]+)(")', re.M)
+          SKIP = {".git", ".artifacts", "node_modules", "platform"}
+          LIBRARY_SKIP = SKIP | {"tests", "test", "examples", "benchmarks", "bench", "tools", "docs"}
+
+          def sources(root, skip):
+              for path in sorted(pathlib.Path(root).rglob("*.goose")):
+                  if not skip & set(path.relative_to(root).parts[:-1]):
+                      yield path
+
+          # What the candidate itself requires: one version of each other package, named in its library files.
+          requires = {}
+          for path in sources(os.environ["CANDIDATE_DIR"], LIBRARY_SKIP):
+              for match in IMPORT.finditer(path.read_text(encoding="utf-8")):
+                  name, ref = match.group(3), match.group(4)
+                  if name != library:
+                      requires.setdefault(name, set()).add(ref)
+          for name, refs in requires.items():
+              if len(refs) > 1:
+                  sys.exit(f"the candidate names {name} at several versions: {sorted(refs)}")
+          wanted = {name: refs.pop() for name, refs in requires.items()}
+          print(f"the candidate requires: {wanted or 'nothing'}")
+
+          changed = pinned = 0
+          for path in sources(".", SKIP):
+              text = path.read_text(encoding="utf-8")
+
+              def swap(match):
+                  global changed, pinned
+                  name = match.group(3)
+                  if name == library:
+                      ref = candidate
+                      pinned += 1
+                  elif name in wanted:
+                      ref = wanted[name]
+                  else:
+                      return match.group(0)
+                  if ref != match.group(4):
+                      changed += 1
+                  return f"{match.group(1)}{match.group(2)}{name}@{ref}{match.group(5)}"
+
+              new = IMPORT.sub(swap, text)
+              if new != text:
+                  path.write_text(new, encoding="utf-8", newline="")
+          if pinned == 0:
+              sys.exit(f"this repository no longer imports {library}: remove it from the consumer graph in consumer-gate.yml")
+          print(f"rewrote {changed} import lines ({pinned} name {library}) to the candidate")
+          PY
+
+      # Hosted runners sometimes get a 403 from the Microsoft apt source, which fails the consumers' `apt-get update`.
+      - name: Drop the Microsoft apt source
+        if: steps.reach.outputs.reached == 'true'
+        shell: bash
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+
+      - name: Toolchain (the consumer's own action)
+        if: steps.reach.outputs.reached == 'true' && hashFiles('.github/actions/toolchain/action.yml') != ''
+        uses: ./.github/actions/toolchain
+
+      - name: Toolchain (Mise)
+        if: steps.reach.outputs.reached == 'true' && hashFiles('.github/actions/toolchain/action.yml') == ''
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: "2026.11.7"
+          cache: false
+          install: false
+
+      - name: Set up (Mise)
+        if: steps.reach.outputs.reached == 'true' && hashFiles('.github/actions/toolchain/action.yml') == ''
+        shell: bash
+        run: mise run setup
+
+      - name: Type-check and lint against the candidate
+        if: steps.reach.outputs.reached == 'true'
+        shell: bash
+        run: mise run test:lint
+
+      - name: Fast unit group against the candidate
+        if: steps.reach.outputs.reached == 'true'
+        shell: bash
+        run: mise run test:unit
+
+      - name: Record
+        if: steps.reach.outputs.reached == 'true' && success()
+        shell: bash
+        env:
+          INPUT_CANDIDATE: ${{ inputs.candidate }}
+          LIBRARY: ${{ inputs.library }}
+          CONSUMER: ${{ matrix.consumer }}
+        run: |
+          echo "- **${CONSUMER}**: builds and passes against ${LIBRARY} ${INPUT_CANDIDATE:0:12}" >> "$GITHUB_STEP_SUMMARY"
