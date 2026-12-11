@@ -2,7 +2,7 @@
 coro fn greet(name: const u8[:], times: i64) -> i64 yield aukio::Waits resume aukio::Event {
     for i in times {
         print("hello ", name, " ", i);
-        aukio_sleep(100);                        // awaits: no keyword, just a coroutine call
+        aukio_pause(100);                        // awaits: no keyword, just a coroutine call
     }
     return times;
 }

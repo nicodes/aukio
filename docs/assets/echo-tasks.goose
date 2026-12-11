@@ -24,7 +24,7 @@ coro fn accept_loop(port: u16) yield aukio::Waits resume aukio::Event {
     loop {
         let a = aukio_accept(l.listener);
         if a.err == aukio::Err.Again { continue; }       // a peer gave up before accept: retry
-        if a.err != aukio::Err.Ok { aukio_sleep(50); continue; }   // out of fds: back off (3.13)
+        if a.err != aukio::Err.Ok { aukio_pause(50); continue; }   // out of fds: back off (3.13)
         let ci = conns.alloc_index(Conn { stream: a.stream, .. });
         aukio::spawn_detached(tasks, serve { conns.items[ci] });
     }

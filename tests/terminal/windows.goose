@@ -63,7 +63,7 @@ coro fn resizes() -> i64 yield aukio::Waits resume aukio::Event {
 
 coro fn beat(ms: i64) yield aukio::Waits resume aukio::Event {
     for i in 3 {
-        aukio_sleep(ms);
+        aukio_pause(ms);
         print("beat ", i);
     }
 }

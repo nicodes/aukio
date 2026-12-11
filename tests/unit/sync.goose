@@ -24,7 +24,7 @@ coro fn consumer(label: i64, pause_ms: i64) -> i64 yield aukio::Waits resume auk
         guard r.ok else { break; }
         print("consumer ", label, " got ", r.value.from, ":", r.value.id, " at ", aukio::now() / 1000000);
         got += 1;
-        if pause_ms > 0 { aukio_sleep(pause_ms); }
+        if pause_ms > 0 { aukio_pause(pause_ms); }
     }
     print("consumer ", label, " saw close after ", got);
     return got;
@@ -42,7 +42,7 @@ coro fn notified(label: i64) -> i64 yield aukio::Waits resume aukio::Event {
 }
 
 coro fn closer(ms: i64) yield aukio::Waits resume aukio::Event {
-    aukio_sleep(ms);
+    aukio_pause(ms);
     aukio::close_channel(chan);
     print("channel closed at ", aukio::now() / 1000000);
 }

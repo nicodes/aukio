@@ -148,7 +148,7 @@ coro fn slow_reader(l: aukio::TcpListener) -> i64 yield aukio::Waits resume auki
     let a = aukio_accept(l);
     guard a.err == aukio::Err.Ok else { return -1; }
     var stream = a.stream;
-    aukio_sleep(150);
+    aukio_pause(150);
     var pos = 0;
     loop {
         let r = aukio_read(stream, reader_buf(0));
@@ -212,7 +212,7 @@ fn phase_refused() {
 coro fn reset_server(l: aukio::TcpListener) yield aukio::Waits resume aukio::Event {
     let a = aukio_accept(l);
     guard a.err == aukio::Err.Ok else { return; }
-    aukio_sleep(50);
+    aukio_pause(50);
     var stream = a.stream;
     aukio::close(stream);
 }
@@ -224,7 +224,7 @@ coro fn reset_client(port: u16) -> aukio::Err yield aukio::Waits resume aukio::E
     guard c == aukio::Err.Ok else { return c; }
     let w = aukio_write_all(stream, scratch()[..100]);
     guard w.err == aukio::Err.Ok else { return w.err; }
-    aukio_sleep(150);
+    aukio_pause(150);
     let r = aukio_read(stream, scratch());
     var second = aukio_read(stream, scratch());
     aukio::close(stream);
@@ -247,7 +247,7 @@ fn phase_reset() {
 // Descriptor exhaustion: with no descriptor free, accept reports TooManyFiles and leaves the connection queued on Linux (macOS may drop it); once a
 // descriptor is free again, a connection is accepted.
 coro fn exhaust_server(l: aukio::TcpListener, soft: u64) yield aukio::Waits resume aukio::Event {
-    aukio_sleep(20);
+    aukio_pause(20);
     var lim = Rlimit { 0, 0 };
     // Lower the soft limit to the lowest free descriptor, so the next one the process needs is refused.
     let free = dup(0);
@@ -262,7 +262,7 @@ coro fn exhaust_server(l: aukio::TcpListener, soft: u64) yield aukio::Waits resu
     print("accept without a free descriptor: ", first.err);
     lim.cur = old;
     setrlimit(resource, lim);
-    aukio_sleep(10);
+    aukio_pause(10);
     let second = aukio_accept(l);
     print("accept after backing off: ", second.err);
     if second.err == aukio::Err.Ok {
@@ -278,11 +278,11 @@ coro fn exhaust_client(port: u16) yield aukio::Waits resume aukio::Event {
     guard c == aukio::Err.Ok else { aukio::close(stream); return; }
     // Linux keeps a connection that accept could not take; macOS may drop it. A second connection, made after the
     // server has its descriptors back, makes the test the same on both: the server accepts one or the other.
-    aukio_sleep(60);
+    aukio_pause(60);
     let o2 = aukio::tcp_socket();
     var stream2 = o2.stream;
     let c2 = aukio_connect(stream2, aukio::localhost_v4(port));
-    aukio_sleep(100);
+    aukio_pause(100);
     aukio::close(stream);
     aukio::close(stream2);
 }
@@ -359,9 +359,9 @@ coro fn readable_client(port: u16) yield aukio::Waits resume aukio::Event {
     var stream = o.stream;
     let c = aukio_connect(stream, aukio::localhost_v4(port));
     guard c == aukio::Err.Ok else { aukio::close(stream); return; }
-    aukio_sleep(100);
+    aukio_pause(100);
     aukio_write_all(stream, scratch()[..7]);
-    aukio_sleep(50);
+    aukio_pause(50);
     aukio::close(stream);
 }
 

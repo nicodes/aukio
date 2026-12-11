@@ -77,7 +77,7 @@ coro fn writer(s: aukio::TcpStream, ms: i64) -> aukio::Err yield aukio::Waits re
     loop {
         let w = aukio_write(stream, "ping");
         if w.err != aukio::Err.Ok { return w.err; }
-        aukio_sleep(ms);
+        aukio_pause(ms);
     }
 }
 

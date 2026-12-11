@@ -63,7 +63,7 @@ coro fn bench_timers() yield aukio::Waits resume aukio::Event {
     for i in n_total { aukio::spawn_detached(tasks, sleeper { base + ((i * 7919) % n_total) * (spread_ms * 1000000 / n_total) }); }
     while armed < n_total { aukio_yield_now(); }
     let armed_at = clock_ns();
-    while fired < n_total { aukio_sleep(100); }
+    while fired < n_total { aukio_pause(100); }
     print("timers ", n_total, " arm ", (armed_at - started) / n_total, " ns/op, fire ", (last_fire - os_base) / n_total, " ns/op");
 }
 
@@ -119,14 +119,14 @@ coro fn bench_pingpong() yield aukio::Waits resume aukio::Event {
 
 coro fn idler() yield aukio::Waits resume aukio::Event {
     armed += 1;
-    aukio_sleep(3600000);
+    aukio_pause(3600000);
 }
 
 coro fn bench_idle() yield aukio::Waits resume aukio::Event {
     for i in n_total { aukio::spawn_detached(tasks, idler {}); }
     while armed < n_total { aukio_yield_now(); }
     print("idle ", n_total, " ready");
-    aukio_sleep(4000);
+    aukio_pause(4000);
 }
 
 root struct Tasks {

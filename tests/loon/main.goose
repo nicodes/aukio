@@ -25,7 +25,7 @@ coro fn waiter() -> i64 yield aukio::Waits resume aukio::Event {
 // While the waiter waits, SIGINT is blocked in this process. A child started through Loon must not inherit that: its own
 // `kill -INT` ends it (status 130) instead of staying pending.
 coro fn runner() -> i64 yield aukio::Waits resume aukio::Event {
-    aukio_sleep(20);
+    aukio_pause(20);
     let status = loon_terminal::run_attached("/bin/sh", ["-c", "kill -INT $$; exit 3"]);
     print("child status: ", status);
     kill(getpid(), 2);

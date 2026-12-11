@@ -30,7 +30,7 @@ coro fn ticker(count: i64, period: i64, policy: aukio::Missed, work_ns: i64) yie
 }
 
 coro fn marker(label: i64) yield aukio::Waits resume aukio::Event {
-    aukio_sleep(1);
+    aukio_pause(1);
     print("marker ", label);
 }
 

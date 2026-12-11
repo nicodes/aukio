@@ -9,7 +9,7 @@ var io: u8[128] = [0; 128];
 // Starts listening after a delay, so the client's first attempts find nothing there. Echoes one connection until its
 // peer is done writing, then closes.
 coro fn server(port: u16, delay_ms: i64) yield aukio::Waits resume aukio::Event {
-    aukio_sleep(delay_ms);
+    aukio_pause(delay_ms);
     let l = aukio::tcp_listen(aukio::any_v4(port));
     guard l.err == aukio::Err.Ok else { print("listen failed: ", l.err); return; }
     var listener = l.listener;
@@ -39,7 +39,7 @@ coro fn fetch(port: u16, message_len: i64) -> i64 yield aukio::Waits resume auki
             // The caller owns the stream, so a failed or stopped connect is closed here.
             print("attempt ", attempt, " at ", aukio::now() / 1000000, " ms: ", e);
             aukio::close(stream);
-            aukio_sleep(100 * (attempt + 1));
+            aukio_pause(100 * (attempt + 1));
             continue;
         }
         print("connected at ", aukio::now() / 1000000, " ms");

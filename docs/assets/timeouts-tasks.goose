@@ -4,7 +4,7 @@ var conns: Conn[>..] = [];
 
 // Stand-in for a protocol reply: takes `ms` milliseconds and returns `v`.
 coro fn read_reply(c: Conn&<u32 in conns>) -> i64 yield aukio::Waits resume aukio::Event {
-    aukio_sleep(c.id * 30);
+    aukio_pause(c.id * 30);
     return c.id;
 }
 

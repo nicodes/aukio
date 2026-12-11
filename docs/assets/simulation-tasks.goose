@@ -39,7 +39,7 @@ coro fn client(s: aukio::TcpStream, rounds: i64) -> i64 yield aukio::Waits resum
         }
         print("at ", aukio::now() / 1000000, " ms the client read back: ", io[48..48 + got]);
         echoed += got;
-        aukio_sleep(10);
+        aukio_pause(10);
     }
     aukio::close(stream);
     return echoed;

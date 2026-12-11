@@ -9,14 +9,14 @@ var counts: i64[4]  = [0; 4];
 var order:  u8[>..] = [];
 
 coro fn waiter(ms: i64) -> aukio::Err yield aukio::Waits resume aukio::Event {
-    let e = aukio_sleep(ms);
+    let e = aukio_pause(ms);
     counts[0] += 1;
     return e;
 }
 
 // Waits on a timer and on the channel at once.
 coro fn selector(ms: i64) yield aukio::Waits resume aukio::Event {
-    let s = aukio_select2(aukio_sleep { ms }, aukio_recv<Item> { chan });
+    let s = aukio_select2(aukio_pause { ms }, aukio_recv<Item> { chan });
     counts[1] += 1;
     print("selector woke: winner ", s.which, " at ", aukio::now() / 1000000);
 }

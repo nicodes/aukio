@@ -36,7 +36,7 @@ coro fn aukio_sleep_ns(ns: i64) -> aukio::Err yield aukio::Waits resume aukio::E
 }
 
 // Waits for `ms` milliseconds of runtime clock. Returns `Err.Cancelled` when the task was asked to stop first.
-coro fn aukio_sleep(ms: i64) -> aukio::Err yield aukio::Waits resume aukio::Event {
+coro fn aukio_pause(ms: i64) -> aukio::Err yield aukio::Waits resume aukio::Event {
     if ms >= 9223372036854 { return aukio_sleep_until(aukio::NO_DEADLINE); }
     return aukio_sleep_until(aukio::detail_after(ms * 1000000));
 }

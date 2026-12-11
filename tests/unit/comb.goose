@@ -3,7 +3,7 @@ import aukio from "../..";
 import platform.aukio;
 
 coro fn nap(label: i64, ms: i64) -> i64 yield aukio::Waits resume aukio::Event {
-    let e = aukio_sleep(ms);
+    let e = aukio_pause(ms);
     if e != aukio::Err.Ok { return -label; }
     return label;
 }

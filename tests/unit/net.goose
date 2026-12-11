@@ -38,7 +38,7 @@ coro fn acceptor(l: aukio::TcpListener, count: i64) -> i64 yield aukio::Waits re
         if a.err == aukio::Err.Again { continue; }
         if a.err == aukio::Err.TooManyFiles {
             backoffs += 1;
-            aukio_sleep(50);
+            aukio_pause(50);
             continue;
         }
         guard a.err == aukio::Err.Ok else { return -1; }
@@ -115,9 +115,9 @@ coro fn late_writer(port: u16) yield aukio::Waits resume aukio::Event {
     let o = aukio::tcp_socket();
     var stream = o.stream;
     aukio_connect(stream, aukio::localhost_v4(port));
-    aukio_sleep(20);
+    aukio_pause(20);
     aukio_write_all(stream, io[256..263]);
-    aukio_sleep(20);
+    aukio_pause(20);
     aukio::close(stream);
 }
 

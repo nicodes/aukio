@@ -10,18 +10,18 @@ let LATE: i64 = 200000000;
 
 coro fn sleeper(ms: i64) -> i64 yield aukio::Waits resume aukio::Event {
     let t0 = aukio::now();
-    aukio_sleep(ms);
+    aukio_pause(ms);
     return aukio::now() - t0;
 }
 
 coro fn ordered(label: i64, ms: i64) yield aukio::Waits resume aukio::Event {
-    aukio_sleep(ms);
+    aukio_pause(ms);
     print("woke ", label);
 }
 
 // Stands in for an input task: it hears something after `ms` and tells the host loop.
 coro fn hears(ms: i64) yield aukio::Waits resume aukio::Event {
-    aukio_sleep(ms);
+    aukio_pause(ms);
     aukio::wake_host();
 }
 
