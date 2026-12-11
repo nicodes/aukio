@@ -16,9 +16,9 @@ FLEET = ARTIFACTS / "fleet"
 
 # name: (repository, tag, commit the tag must point at)
 LIBRARIES = {
-    "loon": ("https://github.com/nicodes/loon.git", "v0.3.0", "a81237437c8ad9e265cccbb6e5d32b4c7abf053e"),
-    "emden": ("https://github.com/nicodes/emden.git", "v0.1.0", "9ba0d35a42292968274e0cdde5f7ad8de95bda50"),
-    "gabble": ("https://github.com/nicodes/gabble.git", "v0.4.0", "2a2d997806d7ea6ee7b236870d7e872cf43b2d8d"),
+    "loon": ("https://github.com/nicodes/loon.git", "v0.4.0", "263043ee1bd9b3fdd4c280d1f2d819be7c808b84"),
+    "emden": ("https://github.com/nicodes/emden.git", "v0.3.0", "812d03b9ef75456510708791bfbfb02699c66ec8"),
+    "gabble": ("https://github.com/nicodes/gabble.git", "v0.4.2", "cbe024b0d634d320d6e1224e48e185f00792b361"),
 }
 
 
