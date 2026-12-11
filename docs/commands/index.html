@@ -132,7 +132,7 @@
   <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>goose run main.goose</code></figcaption><pre>main.goose:2: error: cannot find the module platform.aukio, looked for
     /path/to/program/platform/aukio.goose</pre></figure>
   <h3 id="redundant-reference">warning: redundant &amp;</h3>
-  <p>Passing a global such as a channel to <code>aukio_send</code> or <code>aukio_recv</code> prints <code>warning: redundant &amp;: jobs binds by reference here without it</code>. It is harmless: a coroutine must take such a parameter by reference, and the warning appears anyway.</p>
+  <p>Passing a global such as a channel to <code>aukio::send</code> or <code>aukio::recv</code> prints <code>warning: redundant &amp;: jobs binds by reference here without it</code>. It is harmless: a coroutine must take such a parameter by reference, and the warning appears anyway.</p>
   <h3 id="sdl-headers">The Goose build asks for X11 or Wayland</h3>
   <p>The compiler is built with every bundled package, and one of them builds SDL, which needs window-system headers even though Aukio never opens a window. Install the packages listed above.</p>
 </section>

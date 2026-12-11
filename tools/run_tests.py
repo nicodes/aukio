@@ -45,6 +45,7 @@ UNIT = [
     ("tests/unit/sim.goose", [], "unit_sim.out"),
     ("tests/unit/net.goose", [], "unit_net.out"),
     ("tests/unit/wake.goose", [], "unit_wake.out"),
+    ("tests/unit/deprecated.goose", [], "unit_deprecated.out"),
     ("tests/real/timers.goose", [], "real_timers.out"),
     ("benchmarks/resume/main.goose", ["check"], "resume_bench.out"),
 ]

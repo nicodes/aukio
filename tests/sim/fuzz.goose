@@ -23,14 +23,14 @@ fn below(n: i64) -> i64 { return (next() >> 33) as i64 % n; }
 coro fn worker(rounds: i64) yield aukio::Waits resume aukio::Event {
     for r in rounds {
         let op = below(8);
-        if op == 0 { aukio_sleep(below(40)); }
-        else if op == 1 { aukio_sleep_ns(below(3000000)); }
-        else if op == 2 { aukio_select2(aukio_sleep { below(30) }, aukio_recv<Item> { chan }); }
-        else if op == 3 { aukio_timeout(below(30), aukio_recv<Item> { chan }); }
-        else if op == 4 { aukio_send<Item>(chan, Item { r }); }
-        else if op == 5 { aukio_timeout(below(30), aukio_notified { note }); }
-        else if op == 6 { aukio_yield_now(); }
-        else { aukio_select2(aukio_notified { note }, aukio_sleep { below(20) }); }
+        if op == 0 { aukio::sleep(below(40)); }
+        else if op == 1 { aukio::sleep_ns(below(3000000)); }
+        else if op == 2 { aukio::select2(aukio::sleep { below(30) }, aukio::recv<Item> { chan }); }
+        else if op == 3 { aukio::timeout(below(30), aukio::recv<Item> { chan }); }
+        else if op == 4 { aukio::send<Item>(chan, Item { r }); }
+        else if op == 5 { aukio::timeout(below(30), aukio::notified { note }); }
+        else if op == 6 { aukio::yield_now(); }
+        else { aukio::select2(aukio::notified { note }, aukio::sleep { below(20) }); }
         done_ops += 1;
     }
 }

@@ -106,11 +106,11 @@ fn console_handle() -> i64 {
 }
 
 // Signals are not supported on Windows yet: waiting for one aborts with that message.
-fn signal_begin(signo: i32) { aukio::detail_require(false, "aukio_signal: signals are not supported on Windows yet"); }
+fn signal_begin(signo: i32) { aukio::detail_require(false, "aukio::signal: signals are not supported on Windows yet"); }
 // A signal wait cannot begin on Windows, so there is none to end.
 fn signal_end(signo: i32) {}
 
-// Windows has no window-size signal; `aukio_resized` watches the console instead.
+// Windows has no window-size signal; `aukio::resized` watches the console instead.
 fn resize_signal() -> i32 { return 0; }
 
 // A task starts waiting for a resize: remember the size it is judged against.

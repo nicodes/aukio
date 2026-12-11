@@ -1,7 +1,7 @@
 // Aukio: an async runtime for Goose. This is the package entry; it only imports the layers.
 //
-// Coroutines are top-level `aukio_*` functions because a coroutine inside a namespace generates invalid C
-// (draft 1). The operating-system backends are not imported here: an application imports the generated
+// Coroutines are `aukio::*` (`aukio::sleep`, `aukio::read`). The old top-level `aukio_*` names remain for one release
+// as deprecated wrappers (src/coro/deprecated.goose). The operating-system backends are not imported here: an application imports the generated
 // `platform/aukio.goose`, which imports exactly one of `aukio.sys.linux`, `aukio.sys.macos` and
 // `aukio.sys.windows`.
 import .src.types.types;
@@ -26,3 +26,4 @@ import .src.coro.channel;
 import .src.coro.net;
 import .src.coro.source;
 import .src.coro.comb;
+import .src.coro.deprecated;

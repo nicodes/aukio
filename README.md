@@ -1,10 +1,10 @@
-<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 635ee78fd29d02cf63a9daeb1e33b58ad3b0824beb991fb0f9a1b10cd38e3894 -->
+<!-- Generated from private documentation source. Do not edit directly. Source SHA256: 792b8233ccd900457bf6bf2783956083a5f575764b360d17e3180be3cc82d0b9 -->
 
 # Aukio
 
-Aukio is an async runtime for Goose. Tasks are Goose coroutines that wait with ordinary calls, such as `aukio_sleep(100)`. A task table that the application declares holds the coroutine frames, and `aukio::run` drives them.
+Aukio is an async runtime for Goose. Tasks are Goose coroutines that wait with ordinary calls, such as `aukio::sleep(100)`. A task table that the application declares holds the coroutine frames, and `aukio::run` drives them.
 
-Aukio is early. It waits on the real operating system on Linux, macOS and Windows: timers with exact deadlines (the timer wheel sits on an epoll or kqueue wait, or on a high-resolution timer on Windows), terminal input readiness, window resizes and signals, in `aukio::run` for servers and in `aukio::wait_until`, which paces an application's own loop by absolute deadlines and returns early on input. A 60 Hz loop keeps its frame interval within 1 ms at the 99th percentile on Linux and Windows in CI. Beside that sit a scheduler and task table, cancellation with a grace period, select and join, channels and sync primitives, and a deterministic backend with in-memory streams and fault injection (`aukio_testing::use_sim(seed)`), so the same seed repeats a run exactly. TCP works on Linux and macOS: `aukio::tcp_listen` and `aukio_accept` serve, `aukio::tcp_socket` and `aukio_connect` connect, and `aukio_read` and `aukio_write_all` move bytes into buffers the application owns, on epoll and kqueue, with the same API on the simulation backend (including injected failures). An idle connection costs 127 bytes of runtime memory beside the application's own buffer. On Windows the socket calls report `Err.Unsupported` for now. The API will change.
+Aukio is early. It waits on the real operating system on Linux, macOS and Windows: timers with exact deadlines (the timer wheel sits on an epoll or kqueue wait, or on a high-resolution timer on Windows), terminal input readiness, window resizes and signals, in `aukio::run` for servers and in `aukio::wait_until`, which paces an application's own loop by absolute deadlines and returns early on input. A 60 Hz loop keeps its frame interval within 1 ms at the 99th percentile on Linux and Windows in CI. Beside that sit a scheduler and task table, cancellation with a grace period, select and join, channels and sync primitives, and a deterministic backend with in-memory streams and fault injection (`aukio_testing::use_sim(seed)`), so the same seed repeats a run exactly. TCP works on Linux and macOS: `aukio::tcp_listen` and `aukio::accept` serve, `aukio::tcp_socket` and `aukio::connect` connect, and `aukio::read` and `aukio::write_all` move bytes into buffers the application owns, on epoll and kqueue, with the same API on the simulation backend (including injected failures). An idle connection costs 127 bytes of runtime memory beside the application's own buffer. On Windows the socket calls report `Err.Unsupported` for now. The API will change.
 
 [Documentation](https://nicodes.github.io/aukio/)
 
@@ -41,7 +41,7 @@ results 3 2
 Import Aukio by tag from your own project, generate the file that selects the operating-system backend, and import it before your tasks.
 
 ```goose
-import aukio from "github.com/nicodes/aukio@v0.4.1";
+import aukio from "github.com/nicodes/aukio@v0.5.0";
 import platform.aukio;
 import tasks;
 ```
@@ -52,13 +52,13 @@ Compile with the Goose commit in `goose.pin` (the release notes name it). Genera
 goose run tools/gen_platform.goose -- /path/to/your/program linux
 ```
 
-Your coroutines go in any file. They are top-level functions that yield `aukio::Waits` and resume with `aukio::Event`, and your program declares one array per coroutine in a root struct:
+Your coroutines go in any file. They are ordinary top-level functions that yield `aukio::Waits` and resume with `aukio::Event`, and your program declares one array per coroutine in a root struct:
 
 ```goose
 coro fn greet(name: const u8[:], times: i64) -> i64 yield aukio::Waits resume aukio::Event {
     for i in times {
         print("hello ", name, " ", i);
-        aukio_sleep(100);
+        aukio::sleep(100);
     }
     return times;
 }

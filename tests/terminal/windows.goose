@@ -1,5 +1,5 @@
 // A program that waits on the console like Loon does on Windows: the console input handle through `watch_console` and
-// `aukio_readable`, and window resizes through `aukio_resized`, beside a timer. The task that wakes reads and
+// `aukio::readable`, and window resizes through `aukio::resized`, beside a timer. The task that wakes reads and
 // discards every pending console record before it waits again, as `watch_console` requires. The test harness
 // (tests/terminal/conpty_test.py) drives it through a pseudoconsole (ConPTY) and checks each line it prints.
 import aukio from "../..";
@@ -44,7 +44,7 @@ coro fn keys(src: aukio::Source) -> i64 yield aukio::Waits resume aukio::Event {
     var total = 0;
     var quit = false;
     loop {
-        let e = aukio_readable(src);
+        let e = aukio::readable(src);
         if e != aukio::Err.Ok { print("keys stopped ", e); return total; }
         total += drain(h, quit);
         if quit { return total; }
@@ -54,7 +54,7 @@ coro fn keys(src: aukio::Source) -> i64 yield aukio::Waits resume aukio::Event {
 coro fn resizes() -> i64 yield aukio::Waits resume aukio::Event {
     var n = 0;
     loop {
-        let e = aukio_resized();
+        let e = aukio::resized();
         if e != aukio::Err.Ok { print("resizes stopped ", e); return n; }
         n += 1;
         print("resized ", n);
@@ -63,7 +63,7 @@ coro fn resizes() -> i64 yield aukio::Waits resume aukio::Event {
 
 coro fn beat(ms: i64) yield aukio::Waits resume aukio::Event {
     for i in 3 {
-        aukio_sleep(ms);
+        aukio::sleep(ms);
         print("beat ", i);
     }
 }

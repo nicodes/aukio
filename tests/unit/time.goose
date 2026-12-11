@@ -4,7 +4,7 @@ import aukio from "../..";
 import platform.aukio;
 
 coro fn sleeper(label: i64, ns: i64) yield aukio::Waits resume aukio::Event {
-    aukio_sleep_ns(ns);
+    aukio::sleep_ns(ns);
     print("sleeper ", label, " woke at ", aukio::now(), " wanted ", ns);
 }
 
@@ -14,7 +14,7 @@ var crowd_ordered: bool = true;
 
 // Many timers armed inside one millisecond tick: they fire in deadline order within the tick whatever order they were set in.
 coro fn crowd_sleeper(ns: i64) yield aukio::Waits resume aukio::Event {
-    aukio_sleep_ns(ns);
+    aukio::sleep_ns(ns);
     crowd_fired += 1;
     if aukio::now() < crowd_last { crowd_ordered = false; }
     crowd_last = aukio::now();
@@ -23,20 +23,20 @@ coro fn crowd_sleeper(ns: i64) yield aukio::Waits resume aukio::Event {
 coro fn ticker(count: i64, period: i64, policy: aukio::Missed, work_ns: i64) yield aukio::Waits resume aukio::Event {
     var next = aukio::now() + period;
     for i in count {
-        next = aukio_tick(next, period, policy);
+        next = aukio::tick(next, period, policy);
         print("tick ", i, " at ", aukio::now() / 1000000, " ms, next ", next / 1000000);
-        if work_ns > 0 { aukio_sleep_ns(work_ns); }
+        if work_ns > 0 { aukio::sleep_ns(work_ns); }
     }
 }
 
 coro fn marker(label: i64) yield aukio::Waits resume aukio::Event {
-    aukio_sleep(1);
+    aukio::sleep(1);
     print("marker ", label);
 }
 
 // Stands in for an input task: after `ns` it tells the host loop.
 coro fn hearer(ns: i64) yield aukio::Waits resume aukio::Event {
-    aukio_sleep_ns(ns);
+    aukio::sleep_ns(ns);
     aukio::wake_host();
     print("hearer woke the host at ", aukio::now());
 }

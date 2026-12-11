@@ -5,13 +5,13 @@ import platform.aukio;
 var log: u8[>..] = [];
 
 coro fn worker(name: i64, ms: i64) -> i64 yield aukio::Waits resume aukio::Event {
-    aukio_sleep(ms);
+    aukio::sleep(ms);
     print("worker ", name, " done at ", aukio::now() / 1000000);
     return name * 10;
 }
 
 coro fn joiner(name: i64, target: u64) -> i64 yield aukio::Waits resume aukio::Event {
-    let e = aukio_join_token(target);
+    let e = aukio::join_token(target);
     print("joiner ", name, " saw ", e, " at ", aukio::now() / 1000000);
     return name;
 }
@@ -20,35 +20,35 @@ coro fn joiner(name: i64, target: u64) -> i64 yield aukio::Waits resume aukio::E
 coro fn polite() -> i64 yield aukio::Waits resume aukio::Event {
     var rounds = 0;
     loop {
-        let e = aukio_sleep(10);
+        let e = aukio::sleep(10);
         if e == aukio::Err.Cancelled { break; }
         rounds += 1;
     }
     print("polite cancelled after ", rounds, " rounds, cancel flag ", aukio::is_cancelled());
-    let again = aukio_sleep(5);
+    let again = aukio::sleep(5);
     print("polite cleanup sleep gave ", again, " at ", aukio::now() / 1000000);
     return rounds;
 }
 
 // A task that never stops by itself.
 coro fn stubborn() yield aukio::Waits resume aukio::Event {
-    loop { aukio_sleep(1000); }
+    loop { aukio::sleep(1000); }
 }
 
 coro fn spawner(depth: i64) -> i64 yield aukio::Waits resume aukio::Event {
     if depth == 0 { return 0; }
     let h = aukio::spawn(tasks, spawner { depth - 1 });
-    aukio_join(tasks, h);
+    aukio::join(tasks, h);
     return aukio::take_result(tasks.spawners, h) + 1;
 }
 
 // Kills itself from inside its own resume.
 coro fn suicide(h: aukio::Handle<suicide>) yield aukio::Waits resume aukio::Event {
-    aukio_sleep(1);
+    aukio::sleep(1);
     print("suicide: before");
     aukio::kill(tasks, h);
     print("suicide: still running after kill");
-    aukio_sleep(1);
+    aukio::sleep(1);
     print("suicide: unreachable");
 }
 

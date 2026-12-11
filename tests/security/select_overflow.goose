@@ -6,10 +6,10 @@ struct Item { id: i64 }
 var chan = aukio::channel<Item>(2);
 
 coro fn too_wide() yield aukio::Waits resume aukio::Event {
-    let s = aukio_select3(
-        aukio_select3 { aukio_recv<Item> { chan }, aukio_recv<Item> { chan }, aukio_recv<Item> { chan } },
-        aukio_select3 { aukio_recv<Item> { chan }, aukio_recv<Item> { chan }, aukio_recv<Item> { chan } },
-        aukio_select3 { aukio_recv<Item> { chan }, aukio_recv<Item> { chan }, aukio_recv<Item> { chan } });
+    let s = aukio::select3(
+        aukio::select3 { aukio::recv<Item> { chan }, aukio::recv<Item> { chan }, aukio::recv<Item> { chan } },
+        aukio::select3 { aukio::recv<Item> { chan }, aukio::recv<Item> { chan }, aukio::recv<Item> { chan } },
+        aukio::select3 { aukio::recv<Item> { chan }, aukio::recv<Item> { chan }, aukio::recv<Item> { chan } });
     print("unreachable ", s.which);
 }
 

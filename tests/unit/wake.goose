@@ -9,14 +9,14 @@ var counts: i64[4]  = [0; 4];
 var order:  u8[>..] = [];
 
 coro fn waiter(ms: i64) -> aukio::Err yield aukio::Waits resume aukio::Event {
-    let e = aukio_sleep(ms);
+    let e = aukio::sleep(ms);
     counts[0] += 1;
     return e;
 }
 
 // Waits on a timer and on the channel at once.
 coro fn selector(ms: i64) yield aukio::Waits resume aukio::Event {
-    let s = aukio_select2(aukio_sleep { ms }, aukio_recv<Item> { chan });
+    let s = aukio::select2(aukio::sleep { ms }, aukio::recv<Item> { chan });
     counts[1] += 1;
     print("selector woke: winner ", s.which, " at ", aukio::now() / 1000000);
 }
@@ -26,14 +26,14 @@ coro fn ping(name: i64, rounds: i64) yield aukio::Waits resume aukio::Event {
     for i in rounds {
         counts[0] += 1;
         aukio::notify_one(note);
-        aukio_notified(note);
+        aukio::notified(note);
     }
 }
 
 coro fn spinner() yield aukio::Waits resume aukio::Event {
     loop {
         counts[2] += 1;
-        aukio_yield_now();
+        aukio::yield_now();
     }
 }
 
@@ -41,7 +41,7 @@ coro fn spinner() yield aukio::Waits resume aukio::Event {
 coro fn drain(n: i64) -> i64 yield aukio::Waits resume aukio::Event {
     var got = 0;
     for i in n {
-        let r = aukio_recv<Item>(chan);
+        let r = aukio::recv<Item>(chan);
         got += r.value.id;
     }
     counts[3] = counts[2];
@@ -51,7 +51,7 @@ coro fn drain(n: i64) -> i64 yield aukio::Waits resume aukio::Event {
 coro fn mark(c: u8, again: i64) yield aukio::Waits resume aukio::Event {
     for i in again {
         order.push(c);
-        aukio_yield_now();
+        aukio::yield_now();
     }
 }
 
@@ -63,7 +63,7 @@ coro fn waker() yield aukio::Waits resume aukio::Event {
 }
 
 coro fn sleeper_mark(c: u8) yield aukio::Waits resume aukio::Event {
-    aukio_notified(note);
+    aukio::notified(note);
     order.push(c);
 }
 

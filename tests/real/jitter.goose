@@ -17,7 +17,7 @@ coro fn pacer() yield aukio::Waits resume aukio::Event {
     var next = aukio::now() + PERIOD;
     stamps.push(aukio::now());
     for i in FRAMES {
-        next = aukio_tick(next, PERIOD, aukio::Missed.Burst);
+        next = aukio::tick(next, PERIOD, aukio::Missed.Burst);
         stamps.push(aukio::now());
     }
 }

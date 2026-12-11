@@ -1,6 +1,6 @@
 coro fn get_user(id: i64) -> i64 yield aukio::Waits resume aukio::Event {
-    aukio_sleep(1);
-    let t = aukio_timeout(50, aukio_select2 { aukio_sleep { 1 }, aukio_sleep { 9 } });
+    aukio::sleep(1);
+    let t = aukio::timeout(50, aukio::select2 { aukio::sleep { 1 }, aukio::sleep { 9 } });
     let a = lib_accept(id);
     return a + 100 + result(t.child).which;
 }

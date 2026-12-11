@@ -67,7 +67,7 @@
 <section class="hero wrap">
   <div class="hero-copy">
     <h1>Async tasks for <em>Goose.</em></h1>
-    <p class="lede">Aukio runs Goose coroutines as tasks. A task waits with an ordinary call such as <code>aukio_sleep(100)</code>, its frame lives in a typed table your program declares, and <code>aukio::run</code> drives it.</p>
+    <p class="lede">Aukio runs Goose coroutines as tasks. A task waits with an ordinary call such as <code>aukio::sleep(100)</code>, its frame lives in a typed table your program declares, and <code>aukio::run</code> drives it.</p>
     <div class="actions">
       <a class="button primary" href="./start/">Get started</a>
       <a class="button secondary" href="./guide/">Read the guides</a>
@@ -88,10 +88,10 @@ results 3 2</pre></figure>
     <p>Aukio is early. It waits on the real operating system on Linux, macOS and Windows: exact timers, terminal input readiness, window resizes and signals. Beside that it has a scheduler and task table, cancellation with a grace period, channels and sync primitives, and a deterministic backend with in-memory streams and fault injection. TCP works on Linux and macOS (listen, accept, connect, read, write and shutdown, on epoll and kqueue); Windows reports it unsupported for now. The API will change.</p>
     <dl>
       <dt>Tasks</dt><dd><code>aukio::spawn</code> starts a coroutine in your task table, <code>aukio::run</code> drives them to the end, <code>aukio::wait_until</code> paces a game or UI loop to an absolute deadline and returns early on input, <code>aukio::poll</code> never blocks, <code>aukio::cancel</code> stops one with a grace period, and <code>aukio::take_result</code> reads a result.</dd>
-      <dt>Waiting</dt><dd><code>aukio_sleep</code>, <code>aukio_tick</code>, <code>aukio_timeout</code>, <code>aukio_select2</code> and <code>aukio_join2</code> wait, cap a wait, pick the first or wait for all.</dd>
+      <dt>Waiting</dt><dd><code>aukio::sleep</code>, <code>aukio::tick</code>, <code>aukio::timeout</code>, <code>aukio::select2</code> and <code>aukio::join2</code> wait, cap a wait, pick the first or wait for all.</dd>
       <dt>Channels</dt><dd>Bounded <code>aukio::Channel</code>, <code>aukio::Oneshot</code> and <code>aukio::Notify</code> between tasks.</dd>
-      <dt>TCP</dt><dd><code>aukio::tcp_listen</code> and <code>aukio_accept</code> serve, <code>aukio::tcp_socket</code> and <code>aukio_connect</code> connect, and <code>aukio_read</code> and <code>aukio_write_all</code> move bytes into buffers you own, on Linux and macOS. An idle connection costs 127 bytes of runtime memory beside your own buffer.</dd>
-      <dt>Terminals</dt><dd><code>aukio::watch_fd</code> with <code>aukio_readable</code>, <code>aukio::watch_console</code> on Windows, <code>aukio_resized</code> and <code>aukio_signal</code> let a task wait for input, a resize or Ctrl+C beside a timer, so a TUI or game loop is one task table.</dd>
+      <dt>TCP</dt><dd><code>aukio::tcp_listen</code> and <code>aukio::accept</code> serve, <code>aukio::tcp_socket</code> and <code>aukio::connect</code> connect, and <code>aukio::read</code> and <code>aukio::write_all</code> move bytes into buffers you own, on Linux and macOS. An idle connection costs 127 bytes of runtime memory beside your own buffer.</dd>
+      <dt>Terminals</dt><dd><code>aukio::watch_fd</code> with <code>aukio::readable</code>, <code>aukio::watch_console</code> on Windows, <code>aukio::resized</code> and <code>aukio::signal</code> let a task wait for input, a resize or Ctrl+C beside a timer, so a TUI or game loop is one task table.</dd>
       <dt>Deterministic tests</dt><dd><code>aukio_testing::use_sim</code> picks a seeded backend with a virtual clock, in-memory streams, simulated sockets and fault injection, so the same seed repeats a run exactly.</dd>
       <dt>One program on every system</dt><dd>A generated <code>platform/aukio.goose</code> picks the Linux, macOS or Windows backend, so your code has no operating-system branches.</dd>
     </dl>

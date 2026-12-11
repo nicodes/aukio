@@ -15,7 +15,7 @@ extern "tc" {
 
 // Waits for Ctrl+C, the way a game loop would, and reports it to Loon.
 coro fn waiter() -> i64 yield aukio::Waits resume aukio::Event {
-    let e = aukio_signal(2);
+    let e = aukio::signal(2);
     print("aukio saw the interrupt: ", e);
     loon_terminal::interrupt_request(loon_terminal::Interruption.Interrupt);
     print("loon records it: ", loon_terminal::interruption());
@@ -25,7 +25,7 @@ coro fn waiter() -> i64 yield aukio::Waits resume aukio::Event {
 // While the waiter waits, SIGINT is blocked in this process. A child started through Loon must not inherit that: its own
 // `kill -INT` ends it (status 130) instead of staying pending.
 coro fn runner() -> i64 yield aukio::Waits resume aukio::Event {
-    aukio_sleep(20);
+    aukio::sleep(20);
     let status = loon_terminal::run_attached("/bin/sh", ["-c", "kill -INT $$; exit 3"]);
     print("child status: ", status);
     kill(getpid(), 2);

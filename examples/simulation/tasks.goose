@@ -11,9 +11,9 @@ coro fn server(s: aukio::TcpStream) -> i64 yield aukio::Waits resume aukio::Even
     var stream = s;
     var total = 0;
     loop {
-        let r = aukio_read(stream, io[..8]);
+        let r = aukio::read(stream, io[..8]);
         guard r.err == aukio::Err.Ok && r.n > 0 else { break; }
-        let w = aukio_write_all(stream, io[..r.n]);
+        let w = aukio::write_all(stream, io[..r.n]);
         guard w.err == aukio::Err.Ok else { break; }
         total += r.n;
     }
@@ -29,17 +29,17 @@ coro fn client(s: aukio::TcpStream, rounds: i64) -> i64 yield aukio::Waits resum
         let text = "round x, hello";
         for i in text.len { io[32 + i] = text[i]; }
         io[32 + 6] = '0' + round as u8;
-        let w = aukio_write_all(stream, io[32..32 + text.len]);
+        let w = aukio::write_all(stream, io[32..32 + text.len]);
         guard w.err == aukio::Err.Ok else { break; }
         var got = 0;
         while got < text.len {
-            let r = aukio_read(stream, io[48 + got..48 + text.len]);
+            let r = aukio::read(stream, io[48 + got..48 + text.len]);
             guard r.err == aukio::Err.Ok && r.n > 0 else { break; }
             got += r.n;
         }
         print("at ", aukio::now() / 1000000, " ms the client read back: ", io[48..48 + got]);
         echoed += got;
-        aukio_sleep(10);
+        aukio::sleep(10);
     }
     aukio::close(stream);
     return echoed;
