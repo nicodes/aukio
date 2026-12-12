@@ -1,5 +1,7 @@
 // The coroutines of child processes: reading and writing their pipes, and waiting for and stopping them. Every task
-// kind needs a reachable yield (draft 28); the leaves below all have one.
+// kind needs a reachable yield (draft 28); the leaves below all have one. They are named `read_pipe` and `write_pipe`,
+// not overloads of `aukio::read` and `aukio::write`, because overloads only resolve across files at the top level
+// (draft 54).
 import src.types.types;
 import src.time.clock;
 import src.core.state;

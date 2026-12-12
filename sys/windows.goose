@@ -26,8 +26,9 @@ extern "kernel32" {
     fn GetConsoleScreenBufferInfo(h: u64, info: u8[32]&) -> i32;
     fn Sleep(ms: u32);
     // Child processes and their pipes. Memory the system reads or writes after a call returns (an OVERLAPPED and its
-    // buffer, a STARTUPINFOEXW, an attribute list) lives in the process heap, never in Goose memory: such
-    // arguments are addresses (u64), filled and read with RtlMoveMemory.
+    // buffer), or that holds addresses of other memory (a STARTUPINFOEXW, an attribute list, a handle list), lives in
+    // the process heap, never in Goose memory, which has no address to take (draft 86): such arguments are addresses
+    // (u64), filled and read with RtlMoveMemory.
     fn poke(dst: u64, src: const u8&, n: u64) = "RtlMoveMemory";
     fn poke_u64(dst: u64, src: u64&, n: u64) = "RtlMoveMemory";
     fn poke_u32(dst: u64, src: u32&, n: u64) = "RtlMoveMemory";
@@ -462,11 +463,13 @@ fn pipe_open(parent_reads: bool, parent_end: i64&, child_end: i64&) -> i64 {
 // descriptor `child_fd`.
 fn child_number(child_end: i64, child_fd: i32) -> i64 { return child_end; }
 
+// Notes the runtime's handle for the pipe, which the scan of finished operations reports to.
 fn pipe_register(fd: i64, handle: u64, reading: bool) -> i64 {
     pipes[fd].handle = handle;
     return 0;
 }
 
+// Nothing to undo: a pipe is only looked at while an operation is in flight.
 fn pipe_unregister(fd: i64) {}
 
 // Starts an operation on pipe `i`: a read into its buffer, or a write of what is in it.
@@ -902,6 +905,7 @@ fn proc_arm(i: i64, handle: u64) {
     c.reported = false;
 }
 
+// The wait for child `i` ended: its handle leaves the waits.
 fn proc_disarm(i: i64) { children[i].armed = false; }
 
 // Reports every armed child that has ended. Whether any was reported.

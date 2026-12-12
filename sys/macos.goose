@@ -626,6 +626,7 @@ fn pipe_write(fd: i64, buf: const u8&, n: i64) -> i64 {
     }
 }
 
+// Closes the parent's end of a pipe. `close` is never retried on `EINTR`.
 fn pipe_close(fd: i64) { close(fd as i32); }
 
 // Closes the parent's copy of a child's end.

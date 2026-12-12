@@ -565,7 +565,8 @@ fn find(base: const u8&, first: u8, start: const u8&, c: u8, n: i64) -> i64 {
 // dies (`PR_SET_PDEATHSIG`); puts its pipes and the null device on the descriptors asked for; marks every other
 // descriptor close-on-exec (`close_range`, Linux 5.11, where it exists); restores the signal mask and SIGPIPE the
 // program started with; changes directory and environment; and execs. A close-on-exec pipe carries an exec failure's
-// errno back. Strings and pointer arrays for the child are built in C memory (`malloc`), never in Goose memory.
+// errno back. Strings and pointer arrays for the child are built in C memory (`malloc`), never in Goose memory,
+// which has no address to put in an array (draft 86).
 // The exit is watched through a pidfd (`pidfd_open`, Linux 5.3) in epoll; without one, a waiting task's child is
 // checked every 10 milliseconds.
 
@@ -602,6 +603,7 @@ fn pipe_register(fd: i64, handle: u64, reading: bool) -> i64 {
     return failure(errno());
 }
 
+// Removes the parent's end of a pipe from epoll. The descriptor stays open.
 fn pipe_unregister(fd: i64) { epoll_ctl_null(ep, 2, fd as i32, 0); }
 
 // Reads up to `n` bytes: the count (0 at the end), -1 when nothing is there yet, or the failure.
@@ -629,6 +631,7 @@ fn pipe_write(fd: i64, buf: const u8&, n: i64) -> i64 {
     }
 }
 
+// Closes the parent's end of a pipe. `close` is never retried on `EINTR`.
 fn pipe_close(fd: i64) { close(fd as i32); }
 
 // Closes the parent's copy of a child's end.
