@@ -1,3 +1,3 @@
 exclude = ["benchmarks", "docs", "examples", "tests", "tools"];
-dylibs_linux = ["aukio_libc=libc.so.6"];
+dylibs_linux = ["aukio_libc=libc.so.6", "aukio_dl=libdl.so.2"];
 dylibs_macos = ["aukio_libc=libSystem.B.dylib"];

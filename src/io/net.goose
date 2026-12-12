@@ -232,8 +232,8 @@ fn set_nodelay(stream: TcpStream, on: bool) -> Err {
     return Err.Ok;
 }
 
-// Closes a stream: its peer sees end of file (or a reset when it had unread data), its own waiting tasks are woken, and
-// any later use of this handle or a copy of it stops the program. Closing does not wait: a graceful close is
+// Closes a stream: its peer sees end of file (or a reset when it had unread data), a task of its own waiting on it at
+// that moment wakes with `Err.Closed`, and starting a call with this handle or a copy of it later stops the program. Closing does not wait: a graceful close is
 // `shutdown_write`, then reading until end of file, then `close`.
 fn close(stream: TcpStream&) {
     let i = detail_source_check(stream.source);
@@ -241,8 +241,8 @@ fn close(stream: TcpStream&) {
     stream.source = 0;
 }
 
-// Stops listening. Tasks waiting in `aukio::accept` are woken, connections still queued are dropped, and any later use of
-// the handle stops the program.
+// Stops listening. A task waiting in `aukio::accept` wakes with `Err.Closed`, connections still queued are dropped, and
+// starting a call with the handle later stops the program.
 fn close_listener(listener: TcpListener&) {
     let i = detail_source_check(listener.source);
     if detail_sources[i].kind == detail_SOURCE_SIMLISTEN { detail_sim_close_listener(listener.source); } else { detail_sock_close(listener.source); }

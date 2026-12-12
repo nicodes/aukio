@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, and a deterministic simulation backend.">
+  <meta name="description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, child processes, and a deterministic simulation backend.">
   <meta name="theme-color" content="#101419">
   <meta property="og:title" content="Aukio">
-  <meta property="og:description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, and a deterministic simulation backend.">
+  <meta property="og:description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, child processes, and a deterministic simulation backend.">
 
   <title>Aukio</title>
   <link rel="canonical" href="https://nicodes.github.io/aukio/">
@@ -85,12 +85,13 @@ results 3 2</pre></figure>
 <div class="wrap home-body">
   <section>
     <h2 id="today">What it does today</h2>
-    <p>Aukio is early. It waits on the real operating system on Linux, macOS and Windows: exact timers, terminal input readiness, window resizes and signals. Beside that it has a scheduler and task table, cancellation with a grace period, channels and sync primitives, and a deterministic backend with in-memory streams and fault injection. TCP works on Linux and macOS (listen, accept, connect, read, write and shutdown, on epoll and kqueue); Windows reports it unsupported for now. The API will change.</p>
+    <p>Aukio is early. It waits on the real operating system on Linux, macOS and Windows: exact timers, terminal input readiness, window resizes, signals and child processes. Beside that it has a scheduler and task table, cancellation with a grace period, channels and sync primitives, and a deterministic backend with in-memory streams and fault injection. Child processes with piped stdio work on all three. TCP works on Linux and macOS (listen, accept, connect, read, write and shutdown, on epoll and kqueue); Windows reports it unsupported for now. The API will change.</p>
     <dl>
       <dt>Tasks</dt><dd><code>aukio::spawn</code> starts a coroutine in your task table, <code>aukio::run</code> drives them to the end, <code>aukio::wait_until</code> paces a game or UI loop to an absolute deadline and returns early on input, <code>aukio::poll</code> never blocks, <code>aukio::cancel</code> stops one with a grace period, and <code>aukio::take_result</code> reads a result.</dd>
       <dt>Waiting</dt><dd><code>aukio::sleep</code>, <code>aukio::tick</code>, <code>aukio::timeout</code>, <code>aukio::select2</code> and <code>aukio::join2</code> wait, cap a wait, pick the first or wait for all.</dd>
       <dt>Channels</dt><dd>Bounded <code>aukio::Channel</code>, <code>aukio::Oneshot</code> and <code>aukio::Notify</code> between tasks.</dd>
       <dt>TCP</dt><dd><code>aukio::tcp_listen</code> and <code>aukio::accept</code> serve, <code>aukio::tcp_socket</code> and <code>aukio::connect</code> connect, and <code>aukio::read</code> and <code>aukio::write_all</code> move bytes into buffers you own, on Linux and macOS. An idle connection costs 127 bytes of runtime memory beside your own buffer.</dd>
+      <dt>Child processes</dt><dd><code>aukio::spawn_process</code> starts a program with piped stdio and extra pipes on chosen descriptors, <code>aukio::read_line</code>, <code>aukio::read_until</code> and <code>aukio::write_pipe_all</code> talk to it, and <code>aukio::stop_child</code> ends it and everything it started, the same way on Linux, macOS and Windows.</dd>
       <dt>Terminals</dt><dd><code>aukio::watch_fd</code> with <code>aukio::readable</code>, <code>aukio::watch_console</code> on Windows, <code>aukio::resized</code> and <code>aukio::signal</code> let a task wait for input, a resize or Ctrl+C beside a timer, so a TUI or game loop is one task table.</dd>
       <dt>Deterministic tests</dt><dd><code>aukio_testing::use_sim</code> picks a seeded backend with a virtual clock, in-memory streams, simulated sockets and fault injection, so the same seed repeats a run exactly.</dd>
       <dt>One program on every system</dt><dd>A generated <code>platform/aukio.goose</code> picks the Linux, macOS or Windows backend, so your code has no operating-system branches.</dd>

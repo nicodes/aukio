@@ -17,6 +17,8 @@ let detail_WHEEL_SPAN: i64 = 68719476735;
 // What a timer does when it fires.
 let detail_TIMER_WAKE:  u8 = 0;
 let detail_TIMER_GRACE: u8 = 1;
+// A scripted child's output or exit is due (the simulation backend).
+let detail_TIMER_SIM_CHILD: u8 = 2;
 
 struct detail_Timer { deadline: i64 = 0, token: u64 = 0, prev: i32 = -1, next: i32 = -1, slot: i32 = -1, kind: u8 = 0 }
 

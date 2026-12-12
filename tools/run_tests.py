@@ -2,7 +2,7 @@
 
     python tools/run_tests.py unit          # examples, layout and platform programs
     python tools/run_tests.py security      # aborts and the platform generator's input checks
-    python tools/run_tests.py integration   # a consumer package importing Aukio, and the terminal tests
+    python tools/run_tests.py integration   # a consumer package importing Aukio, sockets, child processes and the terminal tests
     python tools/run_tests.py timing        # the 60 Hz pacing test
     python tools/run_tests.py sim           # the seeded wake-protocol fuzzer
     python tools/run_tests.py check         # type-check every example and test program
@@ -35,6 +35,7 @@ UNIT = [
     ("examples/timeouts/main.goose", [], "timeouts.out"),
     ("examples/channels/main.goose", [], "channels.out"),
     ("examples/simulation/main.goose", [], "simulation.out"),
+    ("examples/supervisor/main.goose", [], "supervisor.out"),
     ("tests/layout/app/main.goose", [], "layout.out"),
     ("tests/platform/main.goose", ["{os}"], "platform.out"),
     ("tests/unit/tasks.goose", [], "unit_tasks.out"),
@@ -46,6 +47,7 @@ UNIT = [
     ("tests/unit/net.goose", [], "unit_net.out"),
     ("tests/unit/wake.goose", [], "unit_wake.out"),
     ("tests/unit/deprecated.goose", [], "unit_deprecated.out"),
+    ("tests/unit/process.goose", [], "unit_process.out"),
     ("tests/real/timers.goose", [], "real_timers.out"),
     ("benchmarks/resume/main.goose", ["check"], "resume_bench.out"),
 ]
@@ -140,7 +142,7 @@ def programs():
     for directory in ("tests/unit", "tests/sim", "tests/security", "tests/real"):
         found += sorted(str(path.relative_to(ROOT)).replace(os.sep, "/") for path in (ROOT / directory).glob("*.goose"))
     # The terminal programs bind their own system libraries, so only the one for this system is checked.
-    return found + ["tests/platform/main.goose", "tests/layout/app/main.goose", net_program()] + [p for p in [terminal_program()] if (ROOT / p).exists()]
+    return found + ["tests/platform/main.goose", "tests/layout/app/main.goose", net_program(), PROCESS_PROGRAM] + [p for p in [terminal_program()] if (ROOT / p).exists()]
 
 
 def check():
@@ -302,6 +304,128 @@ def network():
     print(f"ok {program}")
 
 
+PROCESS_PROGRAM = "tests/process/main.goose"
+PROCESS_FIXTURE = ".artifacts/process-fixture"
+
+
+def process_fixture():
+    """Files the child-process test runs: tool.sh, a decoy of the same relative name under other/, and a batch file."""
+    root = ROOT / PROCESS_FIXTURE
+    shutil.rmtree(root, ignore_errors=True)
+    (root / "other" / PROCESS_FIXTURE).mkdir(parents=True)
+    for path, word in ((root / "tool.sh", "real"), (root / "other" / PROCESS_FIXTURE / "tool.sh", "decoy")):
+        path.write_text(f"#!/bin/sh\necho {word}\n", encoding="utf-8")
+        path.chmod(0o755)
+    (root / "x.bat").write_text("@echo batch\r\n", encoding="utf-8")
+
+
+def block_syscalls(numbers):
+    """Runs in the child before exec: a seccomp filter makes the given system calls fail with ENOSYS."""
+    import ctypes
+    import struct
+    arch = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}[platform.machine()]
+    allow, enosys = 0x7FFF0000, 0x00050000 | 38
+
+    def op(code, k, jt=0, jf=0):
+        return struct.pack("HBBI", code, jt, jf, k)
+
+    checks = [op(0x15, nr, len(numbers) - i, 0) for i, nr in enumerate(numbers)]
+    program = b"".join([op(0x20, 4), op(0x15, arch, 1, 0), op(0x06, allow), op(0x20, 0), *checks,
+                        op(0x06, allow), op(0x06, enosys)])
+    buffer = ctypes.create_string_buffer(program)
+
+    class Program(ctypes.Structure):
+        _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+
+    fprog = Program(len(program) // 8, ctypes.addressof(buffer))
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(38, 1, 0, 0, 0) != 0 or libc.prctl(22, 2, ctypes.byref(fprog), 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "seccomp")
+
+
+def block_close_range():
+    """close_range and pidfd_open fail, as on kernels before 5.11 and 5.3: Aukio lists /proc/self/fd instead."""
+    block_syscalls([434, 436])
+
+
+def block_close_range_and_getdents():
+    """close_range, pidfd_open and getdents64 fail: Aukio marks every number up to the descriptor limit."""
+    block_syscalls([434, 436, 217 if platform.machine() == "x86_64" else 61])
+
+
+def ignore_sigchld_and_sigpipe():
+    """Runs in the child before exec: the program starts with SIGCHLD and SIGPIPE ignored, which exec keeps."""
+    import signal
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+
+
+def processes():
+    """Real child processes on both Goose backends: a Python child (tests/process/child.py, run by this interpreter)
+    driven through pipes. The expected output is the same on every system. On Linux and macOS the program inherits a
+    descriptor without close-on-exec that no child may see, and the native build runs again with SIGCHLD and SIGPIPE
+    ignored; on Linux it runs again with close_range and pidfd_open blocked, and once more with getdents64 blocked too
+    and 600 inherited descriptors."""
+    want = expected_text("process.out")
+    goose = goose_binary()
+    child = str(ROOT / "tests" / "process" / "child.py")
+    process_fixture()
+    arguments = [sys.executable, child, PROCESS_FIXTURE]
+    unix = os_name() != "windows"
+    leaked = os.open(os.devnull, os.O_RDONLY) if unix else None
+    if leaked is not None:
+        os.set_inheritable(leaked, True)
+
+    def launch(command, env=None, preexec=None):
+        return subprocess.run([str(part) for part in command], cwd=ROOT, env=env or goose_env(), capture_output=True,
+                              text=True, timeout=TIMEOUT, pass_fds=(leaked,) if unix else (), preexec_fn=preexec)
+
+    stage = tempfile.mkdtemp(prefix="aukio-process-", dir=ensure_artifacts())
+    try:
+        try:
+            first = launch([goose, "run", "--debug", PROCESS_PROGRAM, "--", *arguments])
+        except subprocess.TimeoutExpired:
+            if unix:
+                trace_hang([goose, "run", "--debug", PROCESS_PROGRAM, "--", *arguments])
+            raise
+        check_output(f"{PROCESS_PROGRAM} (run)", first, want)
+        if NATIVE:
+            binary = os.path.join(stage, "process" + EXE)
+            built = execute([goose, "build", "--debug", PROCESS_PROGRAM, "-o", binary])
+            if built.returncode != 0:
+                raise AssertionError(f"{PROCESS_PROGRAM} did not build\n{built.stdout}{built.stderr}")
+            check_output(f"{PROCESS_PROGRAM} (native)", launch([binary, *arguments]), want)
+            if unix:
+                env = dict(goose_env(), AUKIO_TEST_SIGPIPE="ign")
+                check_output(f"{PROCESS_PROGRAM} (native, SIGCHLD and SIGPIPE ignored)",
+                             launch([binary, *arguments], env=env, preexec=ignore_sigchld_and_sigpipe), want)
+            if os_name() == "linux" and platform.machine() in ("x86_64", "aarch64"):
+                print(f"kernel {platform.release()} {platform.machine()}: rerun with close_range and pidfd_open blocked")
+                check_output(f"{PROCESS_PROGRAM} (native, without close_range and pidfd_open)",
+                             launch([binary, *arguments], preexec=block_close_range), want)
+                # And without getdents64, with hundreds of descriptors the program inherited and no child may see.
+                many = [os.open(os.devnull, os.O_RDONLY) for _ in range(600)]
+                try:
+                    for fd in many:
+                        os.set_inheritable(fd, True)
+                    # Python cannot start without getdents64, so this run checks descriptors with /bin/sh only.
+                    run = subprocess.run([binary, *arguments], cwd=ROOT, env=dict(goose_env(), AUKIO_TEST_FDS_ONLY="1"),
+                                         capture_output=True,
+                                         text=True, timeout=TIMEOUT, pass_fds=(leaked, *many),
+                                         preexec_fn=block_close_range_and_getdents)
+                finally:
+                    for fd in many:
+                        os.close(fd)
+                check_output(f"{PROCESS_PROGRAM} (native, without close_range, pidfd_open and getdents64)", run,
+                             "descriptors the child has beyond the standard three: fds: none\n"
+                             "with an extra pipe on 5: Err.Ok fds: 5,\nheld: 0\n")
+    finally:
+        if leaked is not None:
+            os.close(leaked)
+        shutil.rmtree(stage, ignore_errors=True)
+    print(f"ok {PROCESS_PROGRAM}")
+
+
 def terminal():
     """A program waiting on a terminal, driven through a pseudo-terminal (Linux, macOS) or ConPTY (Windows)."""
     if os_name() not in TERMINAL_SYSTEMS:
@@ -353,7 +477,7 @@ def ensure_artifacts():
 
 
 def main(argv):
-    groups = {"unit": [unit], "security": [aborts, generator], "integration": [integration, network, terminal], "check": [check], "sim": [sim],
+    groups = {"unit": [unit], "security": [aborts, generator], "integration": [integration, network, processes, terminal], "check": [check], "sim": [sim],
               "timing": [timing]}
     if len(argv) != 2 or argv[1] not in groups:
         raise SystemExit(__doc__)

@@ -12,8 +12,8 @@ EXE = ".exe" if os.name == "nt" else ""
 
 # Every directory holding a program that imports `platform.aukio`, relative to the repository root.
 PLATFORM_PROGRAMS = (
-    "examples/hello", "examples/echo", "examples/client", "examples/gameloop", "examples/timeouts", "examples/channels", "examples/simulation",
-    "tests/net", "benchmarks/echo", "benchmarks/micro", "tests/platform", "tests/layout/app", "tests/unit", "tests/sim", "tests/security", "tests/terminal", "tests/real", "benchmarks/resume",
+    "examples/hello", "examples/echo", "examples/client", "examples/gameloop", "examples/timeouts", "examples/channels", "examples/simulation", "examples/supervisor",
+    "tests/net", "tests/process", "benchmarks/echo", "benchmarks/micro", "tests/platform", "tests/layout/app", "tests/unit", "tests/sim", "tests/security", "tests/terminal", "tests/real", "benchmarks/resume",
 )
 
 
@@ -50,8 +50,11 @@ def goose_binary():
 
 
 def goose_env():
+    """The environment for Goose programs: the compiler is on the PATH, so programs that start `goose` find it."""
     env = dict(os.environ)
     env.setdefault("GOOSE_HOME", str(ARTIFACTS / "goose"))
+    if not shutil.which("goose"):
+        env["PATH"] = str(ARTIFACTS / "goose-build") + os.pathsep + env.get("PATH", "")
     return env
 
 
