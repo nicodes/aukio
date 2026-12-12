@@ -148,6 +148,7 @@ fn detail_pipe_try_write(handle: u64, data: const u8[:]) -> Io {
     p.len += n as i32;
     if space - n == 0 { detail_source_update(i, 0, detail_WRITABLE); }
     detail_source_update(q.peer, detail_READABLE, 0);
+    if p.sink >= 0 { detail_sim_child_drain(p.sink, detail_source_handle(q.peer)); }
     return Io { n, Err.Ok };
 }
 
@@ -159,6 +160,7 @@ fn detail_pipe_close(handle: u64) {
         detail_pipes[detail_pi(peer)].peer = -1;
         detail_source_update(peer, detail_READ_CLOSED | detail_READABLE, 0);
         detail_source_update(peer, detail_WRITE_CLOSED, 0);
+        if detail_pipes[detail_pi(peer)].sink >= 0 { detail_sim_child_eof(detail_pipes[detail_pi(peer)].sink, detail_source_handle(peer)); }
     }
     // Wake anything of ours that still waits, then free the slot and the inbox.
     detail_source_update(i, detail_FAILED, 0);
@@ -171,6 +173,9 @@ fn detail_pipe_shutdown_write(handle: u64) {
     let i = detail_source_check(handle);
     detail_sources[i].ready = detail_sources[i].ready | detail_WRITE_CLOSED;
     let peer = detail_pipes[detail_pi(i)].peer;
-    if peer >= 0 { detail_source_update(peer, detail_READ_CLOSED | detail_READABLE, 0); }
+    if peer >= 0 {
+        detail_source_update(peer, detail_READ_CLOSED | detail_READABLE, 0);
+        if detail_pipes[detail_pi(peer)].sink >= 0 { detail_sim_child_eof(detail_pipes[detail_pi(peer)].sink, detail_source_handle(peer)); }
+    }
     detail_source_update(i, detail_WRITE_CLOSED, 0);
 }

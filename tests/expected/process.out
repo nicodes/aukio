@@ -1,0 +1,52 @@
+echo: Err.Ok true 'echo: line 0'
+echo: Err.Ok true 'echo: line 1'
+echo: Err.Ok true 'echo: line 2'
+echo end: Err.Ok 0 false
+echo exit: Err.Ok 0 0
+big output: true true exit 0, other tasks ran: true
+big input: Err.Ok true child agrees: true exit 0, other tasks ran: true
+stdout: 'to stdout'
+stderr: 'to stderr'
+streams exit: 3
+partial: Err.Ok 'abc' delimited false
+then: Err.Ok 0
+partial exit: 0
+exit 0: Err.Ok 0 0
+try_wait again: true
+exit 7: Err.Ok 7 0
+try_wait again: true
+exit 14: Err.Ok 14 0
+try_wait again: true
+sleeping child ready: true
+try_wait while running: Err.Again
+killed: Err.Ok -1 9
+terminated: Err.Ok -1 15
+stopped a child that ignores terminate: Err.Ok true after the grace: true
+grandchild gone after the child was killed: true
+orphaner exit 0, grandchild gone after the child exited: true
+find a missing program: Err.NotFound
+spawn a missing program: Err.NotFound
+spawn a missing path: Err.NotFound
+find the interpreter by its path: Err.Ok true
+an argument with a NUL byte: Err.Invalid
+spawn by name on the command's PATH: Err.Ok
+by name exit: 5
+many children at once: 24 of 24
+supervisor stopped: Err.Cancelled
+child still runs after its task was cancelled: Err.Again
+then stopped: Err.Ok true
+extra pipes: Err.Ok Err.Ok
+message 0: Err.Ok true '{"id":0}'
+message 1: Err.Ok true '{"id":1}'
+message 2: Err.Ok true '{"id":2}'
+three megabytes through descriptor 3 and back on 4: Err.Ok Err.Ok true true
+in parts: Err.Invalid 4 Err.Invalid 4 Err.Ok 2 true '0123456789'
+extra pipe end: Err.Ok 0
+pipes exit: 0
+descriptors 3 and 4: Err.Ok 'by descriptor'
+descriptors exit: 0
+environment: value=set by aukio gone=False dir=tests args=two words|quote"d||back\slash\
+terminal: none
+held after the run: 0
+after shutdown: Err.Ok true
+held at the end: 0

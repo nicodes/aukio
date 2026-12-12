@@ -87,3 +87,9 @@ enum Missed { Burst, Delay, Skip }
 
 // What `aukio::read` and `aukio::write` return: the error and the number of bytes moved.
 struct Io { n: i64, err: Err }
+
+// What `aukio::read_until` and `aukio::read_line` return. With `Err.Ok`: a whole message of `n` bytes when `delimited`
+// (the delimiter is consumed, not copied); the last `n` bytes of the stream, which ended without a delimiter, when not
+// delimited and `n` is more than 0; the end of the stream when `n` is 0. With `Err.Invalid`: the message is longer than
+// the buffer, which holds its first `n` bytes; the rest of it comes with the next call.
+struct Line { err: Err, n: i64, delimited: bool }

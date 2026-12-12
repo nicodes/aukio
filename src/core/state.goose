@@ -455,6 +455,8 @@ fn detail_timer_fired(kind: u8, token: u64, entry: i32) {
         // Drop the fired timer's own registration before waking, so the wake does not remove it twice.
         detail_reg_drop(detail_token_slot(token), detail_R_TIMER, entry);
         detail_wake(token, Event.Timeout, -1);
+    } else if kind == detail_TIMER_SIM_CHILD {
+        detail_sim_child_timer(token);
     } else {
         guard detail_token_live(token) else { return; }
         let h .= detail_heads[detail_token_slot(token)];

@@ -18,16 +18,23 @@ let detail_SOURCE_SOCKET:   u8 = 6;
 let detail_SOURCE_LISTENER: u8 = 7;
 // The simulation backend's listener: connections wait in a queue until a task accepts them.
 let detail_SOURCE_SIMLISTEN: u8 = 8;
+// The parent's end of a pipe to or from a child process: edge triggered, with cached readiness bits, like a socket.
+let detail_SOURCE_OSPIPE: u8 = 9;
+// A child process's exit: level triggered and armed only while a task waits, like a watched descriptor.
+let detail_SOURCE_PROC: u8 = 10;
+// The simulation backend's scripted child's exit: readable from the moment the script ends.
+let detail_SOURCE_SIMPROC: u8 = 11;
 
 // True for the kinds that keep their readiness bits in the source (the simulation's pipes and listeners, the real
 // sockets), as opposed to the level-triggered kinds that are armed only while a task waits.
 fn detail_is_cached(kind: u8) -> bool {
-    return kind == detail_SOURCE_PIPE || kind == detail_SOURCE_SOCKET || kind == detail_SOURCE_LISTENER || kind == detail_SOURCE_SIMLISTEN;
+    return kind == detail_SOURCE_PIPE || kind == detail_SOURCE_SOCKET || kind == detail_SOURCE_LISTENER || kind == detail_SOURCE_SIMLISTEN ||
+           kind == detail_SOURCE_OSPIPE || kind == detail_SOURCE_SIMPROC;
 }
 
 // True for the kinds the operating system reports on (a task that waits on one keeps the real loop alive).
 fn detail_is_real(kind: u8) -> bool {
-    return kind != detail_SOURCE_PIPE && kind != detail_SOURCE_SIMLISTEN;
+    return kind != detail_SOURCE_PIPE && kind != detail_SOURCE_SIMLISTEN && kind != detail_SOURCE_SIMPROC;
 }
 
 // A descriptor or event the application watches for readiness; made by `aukio::watch_fd` or `aukio::watch_console`
@@ -62,7 +69,8 @@ struct detail_Source {
 
 // A simulated pipe end's own state, kept outside the source so a real connection does not pay for it: the other end
 // (or -1 once it closed), and the inbox ring, a chunk of the simulation's byte arena with its read position and fill.
-struct detail_Pipe { peer: i32 = -1, chunk: i32 = -1, head: i32 = 0, len: i32 = 0, next_free: i32 = -1 }
+// `sink` is the index of the scripted child whose input this end is, or -1: bytes written to it are recorded at once.
+struct detail_Pipe { peer: i32 = -1, chunk: i32 = -1, head: i32 = 0, len: i32 = 0, next_free: i32 = -1, sink: i32 = -1 }
 var detail_pipes:     detail_Pipe[>..] = [];
 var detail_pipe_free: i32              = -1;
 
@@ -142,6 +150,14 @@ fn detail_source_check(handle: u64) -> i64 {
     detail_require(i < detail_sources.len && detail_sources[i].used && detail_sources[i].generation == ((handle >> 32) as! u32),
                    "aukio: a stale stream or source was used");
     return i;
+}
+
+// True when `handle` names a source that is still open: for cleanup that must not stop the program on a handle the
+// application closed itself.
+fn detail_source_live(handle: u64) -> bool {
+    if handle == 0 { return false; }
+    let i = (handle & 4294967295) as i64;
+    return i < detail_sources.len && detail_sources[i].used && detail_sources[i].generation == ((handle >> 32) as! u32);
 }
 
 // Forgets a waiting reader or writer; the registration of a task that was woken or killed calls this.

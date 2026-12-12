@@ -4,8 +4,8 @@ import src.core.state;
 import src.io.source;
 import src.io.os;
 
-// The macOS backend: kqueue for descriptors and signals, and a `kevent` timeout with nanosecond resolution for
-// timers. `EVFILT_TIMER` is not used: without `NOTE_CRITICAL` the system coalesces it (a 22 ms mean interval for a
+// The macOS backend: kqueue for descriptors, signals and child exits, `posix_spawn` for children, and a `kevent`
+// timeout with nanosecond resolution for timers. `EVFILT_TIMER` is not used: without `NOTE_CRITICAL` the system coalesces it (a 22 ms mean interval for a
 // 16.7 ms period in the spike). Everything is a plain call into the system library, bound by name; no C source exists.
 // The portable half is src/io/os.goose, which the backend reports to.
 
@@ -44,12 +44,44 @@ extern "aukio_libc" {
     // argument sits in a register on x86-64 and in the same place as `p2` here, and Apple's arm64 convention reads a
     // variadic argument from the first stack slot, which `arg` fills. Called with the value in both `p2` and `arg`.
     fn fcntl_both(fd: i32, cmd: i32, p2: i64, p3: i64, p4: i64, p5: i64, p6: i64, p7: i64, arg: i64) -> i32 = "fcntl";
+    // Child processes. `posix_spawnattr_t` and `posix_spawn_file_actions_t` are pointers on macOS.
+    fn pipe(fds: i32[2]&) -> i32;
+    fn read_buf(fd: i32, buf: u8&, n: u64) -> i64 = "read";
+    fn write_buf(fd: i32, buf: const u8&, n: u64) -> i64 = "write";
+    fn posix_spawnattr_init(attr: u64&) -> i32;
+    fn posix_spawnattr_destroy(attr: u64&) -> i32;
+    fn posix_spawnattr_setflags(attr: u64&, flags: i16) -> i32;
+    fn posix_spawnattr_setsigmask(attr: u64&, mask: u8[128]&) -> i32;
+    fn posix_spawnattr_setsigdefault(attr: u64&, mask: u8[128]&) -> i32;
+    fn posix_spawn_file_actions_init(actions: u64&) -> i32;
+    fn posix_spawn_file_actions_destroy(actions: u64&) -> i32;
+    fn posix_spawn_file_actions_adddup2(actions: u64&, fd: i32, to: i32) -> i32;
+    fn posix_spawn_file_actions_addclose(actions: u64&, fd: i32) -> i32;
+    fn posix_spawn_file_actions_addinherit_np(actions: u64&, fd: i32) -> i32;
+    fn posix_spawn_file_actions_addopen(actions: u64&, fd: i32, path: u64, flags: i32, mode: i32) -> i32;
+    fn posix_spawn_file_actions_addchdir_np(actions: u64&, path: u64) -> i32;
+    fn posix_spawn(pid: i32&, path: u64, actions: u64&, attr: u64&, argv: u64, envp: u64) -> i32;
+    fn _NSGetEnviron() -> u64;
+    fn malloc(n: u64) -> u64;
+    fn free(p: u64);
+    fn strlen(p: u64) -> u64;
+    fn poke(dst: u64, src: const u8&, n: u64) -> u64 = "memcpy";
+    fn poke_u64(dst: u64, src: u64&, n: u64) -> u64 = "memcpy";
+    fn peek_u64(dst: u64&, src: u64, n: u64) -> u64 = "memcpy";
+    fn peek_bytes(dst: u8&, src: u64, n: u64) -> u64 = "memcpy";
+    fn waitid(idtype: i32, id: i32, info: u8[128]&, options: i32) -> i32;
+    fn waitpid(pid: i32, status: i32&, options: i32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
+    fn access(path: const u8&, mode: i32) -> i32;
 }
 
 // kqueue filters and flags.
 let EVFILT_READ:   i64 = -1;
 let EVFILT_WRITE:  i64 = -2;
 let EVFILT_SIGNAL: i64 = -6;
+let EVFILT_PROC:   i64 = -5;
+let EV_ONESHOT:    i64 = 16;
+let NOTE_EXIT:     u64 = 2147483648;
 let EV_ADD:        i64 = 1;
 let EV_DELETE:     i64 = 2;
 let EV_ENABLE:     i64 = 4;
@@ -84,12 +116,15 @@ fn put_le(b: u8[64]&, off: i64, v: u64, n: i64) { for i in n { b[off + i] = ((v 
 fn get_le(b: u8[8192]&, off: i64, n: i64) -> u64 { var v: u64 = 0; for i in n { v = v | ((b[off + i] as u64) << (8 * i)); } return v; }
 
 // Writes the change at `slot` of the change buffer: a struct kevent of 32 bytes.
-fn put_change(slot: i64, ident: u64, filter: i64, flags: i64, udata: u64) {
+fn put_change(slot: i64, ident: u64, filter: i64, flags: i64, udata: u64) { put_change_note(slot, ident, filter, flags, 0, udata); }
+
+// The same with filter flags (`fflags`), as `EVFILT_PROC` takes.
+fn put_change_note(slot: i64, ident: u64, filter: i64, flags: i64, fflags: u64, udata: u64) {
     let at = slot * 32;
     put_le(change_buf, at, ident, 8);
     put_le(change_buf, at + 8, (65536 + filter) as u64, 2);
     put_le(change_buf, at + 10, flags as u64, 2);
-    put_le(change_buf, at + 12, 0, 4);
+    put_le(change_buf, at + 12, fflags, 4);
     put_le(change_buf, at + 16, 0, 8);
     put_le(change_buf, at + 24, udata, 8);
 }
@@ -227,7 +262,12 @@ fn resize_end() {}
 fn wait(until: i64) {
     settle_signals();
     var n: i32 = 0;
-    if late & wanted != 0 {
+    if late_children > 0 {
+        // A child that had ended before its wait was armed: report it, and do not sleep.
+        report_late_children();
+        var zero = Timespec { 0, 0 };
+        n = kevent_wait(kq, 0, 0, events_buf, 256, zero);
+    } else if late & wanted != 0 {
         // Report the signals that arrived between two waits first, and do not sleep: there is already something to run.
         let now = late & wanted;
         late = late & ~wanted;
@@ -251,7 +291,9 @@ fn wait(until: i64) {
         let filter = get_le(events_buf, at + 8, 2) as i64;
         let flags = get_le(events_buf, at + 10, 2) as i64;
         let udata = get_le(events_buf, at + 24, 8);
-        if filter == 65530 {
+        if filter == 65531 {
+            aukio::detail_os_event(udata, aukio::detail_READABLE);
+        } else if filter == 65530 {
             let bit = signal_bit(ident as i32);
             if wanted & bit != 0 { aukio::detail_os_signal(ident as i32); } else { late = late | bit; }
         } else {
@@ -288,6 +330,7 @@ fn pending(e: i32) -> bool { return e == 35 || e == 36; }
 
 // The error a failed call reports, by errno.
 fn err_of(e: i32) -> aukio::Err {
+    if e == 2 { return aukio::Err.NotFound; }
     if e == 54 || e == 53 { return aukio::Err.Reset; }
     if e == 32 || e == 57 { return aukio::Err.Closed; }
     if e == 61 { return aukio::Err.Refused; }
@@ -510,4 +553,361 @@ fn find(base: const u8&, first: u8, start: const u8&, c: u8, n: i64) -> i64 {
     let p = memchr_raw(start, c, n as u64);
     if p == 0 { return -1; }
     return (p - b) as i64;
+}
+
+// ---- child processes ----
+//
+// A child is started with `posix_spawn`: in a new session (`POSIX_SPAWN_SETSID`, macOS 10.15), so it has no
+// controlling terminal and leads its own process group; with every descriptor closed except those set up for it
+// (`POSIX_SPAWN_CLOEXEC_DEFAULT`); with the signal mask the program started with and SIGPIPE at its default. Strings
+// and pointer arrays for the child are built in C memory (`malloc`). The exit is watched with kqueue's `EVFILT_PROC`
+// and `NOTE_EXIT`. macOS has no parent-death signal: a child of a program that is killed outright keeps running and
+// sees its pipes end.
+
+// Pathnames the runtime gives programs use `/` only.
+let WINDOWS_PATHS: bool = false;
+
+struct ChildRec { pid: i32 = 0, used: bool = false, orphan: bool = false, late: bool = false, armed: bool = false, handle: u64 = 0 }
+var children:      ChildRec[>..] = [];
+var late_children: i64           = 0;
+var info128:       u8[128]       = [0; 128];
+
+// Opens a pipe for a child: the parent's end nonblocking, both ends close-on-exec. Zero, or the failure.
+fn pipe_open(parent_reads: bool, parent_end: i64&, child_end: i64&) -> i64 {
+    var fds: i32[2] = [-1, -1];
+    if pipe(fds) < 0 { return failure(errno()); }
+    fcntl_both(fds[0], 2, 1, 0, 0, 0, 0, 0, 1);
+    fcntl_both(fds[1], 2, 1, 0, 0, 0, 0, 0, 1);
+    let p = if parent_reads { fds[0] } else { fds[1] };
+    let c = if parent_reads { fds[1] } else { fds[0] };
+    let flags = fcntl_both(p, 3, 0, 0, 0, 0, 0, 0, 0);
+    let want = (flags | 4) as i64;
+    fcntl_both(p, 4, want, 0, 0, 0, 0, 0, want);
+    parent_end = p;
+    child_end = c;
+    return 0;
+}
+
+// The number the child knows an extra pipe by: the descriptor it is put on.
+fn child_number(child_end: i64, child_fd: i32) -> i64 { return child_fd; }
+
+// Registers the parent's end of a pipe with kqueue, edge triggered (`EV_CLEAR`), for the one direction it is used in.
+fn pipe_register(fd: i64, handle: u64, reading: bool) -> i64 {
+    put_change(0, fd as u64, if reading { EVFILT_READ } else { EVFILT_WRITE }, EV_ADD | EV_CLEAR, handle);
+    if apply(1) == 0 { return 0; }
+    return failure(errno());
+}
+
+// Closing the descriptor removes its events from the kqueue, so there is nothing to undo.
+fn pipe_unregister(fd: i64) {}
+
+// Reads up to `n` bytes: the count (0 at the end), -1 when nothing is there yet, or the failure.
+fn pipe_read(fd: i64, buf: u8&, n: i64) -> i64 {
+    loop {
+        let r = read_buf(fd as i32, buf, n as u64);
+        if r >= 0 { return r; }
+        let e = errno();
+        if e == 4 { continue; }
+        if pending(e) { return AGAIN; }
+        return failure(e);
+    }
+}
+
+// Writes up to `n` bytes: the count, -1 when the pipe is full, or the failure (EPIPE once the child closed its end;
+// SIGPIPE is ignored).
+fn pipe_write(fd: i64, buf: const u8&, n: i64) -> i64 {
+    loop {
+        let r = write_buf(fd as i32, buf, n as u64);
+        if r >= 0 { return r; }
+        let e = errno();
+        if e == 4 { continue; }
+        if pending(e) { return AGAIN; }
+        return failure(e);
+    }
+}
+
+// Closes the parent's end of a pipe. `close` is never retried on `EINTR`.
+fn pipe_close(fd: i64) { close(fd as i32); }
+
+// Closes the parent's copy of a child's end.
+fn child_end_close(fd: i64) { if fd >= 0 { close(fd as i32); } }
+
+// Whether `path` (NUL-free) names a regular file this process may execute.
+fn is_program(path: const u8[:]) -> bool {
+    if !file_exists(path) { return false; }
+    var z: u8[>..] = [];
+    z.append(path);
+    z.push(0);
+    return access(z[0], 1) == 0;
+}
+
+// Copies `text` into C memory with a NUL after it.
+fn c_string(text: const u8[:]) -> u64 {
+    let p = malloc((text.len + 1) as u64);
+    aukio::detail_require(p != 0, "aukio: out of memory starting a child");
+    if text.len > 0 { poke(p, text[0], text.len as u64); }
+    var zero: u8 = 0;
+    poke(p + (text.len as u64), zero, 1);
+    return p;
+}
+
+fn put_ptr(array: u64, index: i64, value: u64) {
+    var v = value;
+    poke_u64(array + ((index * 8) as u64), v, 8);
+}
+
+fn get_ptr(array: u64, index: i64) -> u64 {
+    var v: u64 = 0;
+    peek_u64(v, array + ((index * 8) as u64), 8);
+    return v;
+}
+
+// Whether the C string `entry` ("NAME=value") is for `name`.
+fn entry_is(entry: u64, name: const u8[:]) -> bool {
+    let n = strlen(entry) as i64;
+    if n <= name.len { return false; }
+    var head: u8[>..] = [];
+    for k in name.len + 1 { head.push(0); }
+    peek_bytes(head[0], entry, (name.len + 1) as u64);
+    if head[name.len] != '=' { return false; }
+    for k in name.len { if head[k] != name[k] { return false; } }
+    return true;
+}
+
+// Starts a child running the program at `path` (NUL-terminated) with the command's arguments, environment changes and
+// directory, its descriptors set up from `maps`. Fills in the backend's child index and the process id. Zero, or the
+// failure.
+fn spawn(bytes: const u8[:], path: const u8[:], maps: const aukio::detail_Map[:], sys: i64&, pid: i64&) -> i64 {
+    var owned: u64[>..] = [];
+    var argc = 0;
+    var at = 0;
+    var tag: u8 = 0;
+    var from = 0;
+    var to = 0;
+    var envs = false;
+    loop {
+        at = aukio::detail_cmd_next(bytes, at, tag, from, to);
+        if at < 0 { break; }
+        if tag == aukio::detail_TAG_PROGRAM || tag == aukio::detail_TAG_ARG { argc += 1; }
+        if tag == aukio::detail_TAG_SET || tag == aukio::detail_TAG_REMOVE || tag == aukio::detail_TAG_CLEAR { envs = true; }
+    }
+    let argv = malloc(((argc + 1) * 8) as u64);
+    aukio::detail_require(argv != 0, "aukio: out of memory starting a child");
+    owned.push(argv);
+    // The environment: the parent's own, or a new list when the command changes it. Entries kept from the parent are
+    // its own strings; new ones are made here.
+    let environ = get_ptr(_NSGetEnviron(), 0);
+    var env_list: u64[>..] = [];
+    var k = 0;
+    loop {
+        let e = get_ptr(environ, k);
+        if e == 0 { break; }
+        env_list.push(e);
+        k += 1;
+    }
+    var dir: u64 = 0;
+    var n = 0;
+    var name_from = 0;
+    var name_to = 0;
+    at = 0;
+    loop {
+        at = aukio::detail_cmd_next(bytes, at, tag, from, to);
+        if at < 0 { break; }
+        if tag == aukio::detail_TAG_PROGRAM || tag == aukio::detail_TAG_ARG {
+            let s = c_string(bytes[from..to]);
+            owned.push(s);
+            put_ptr(argv, n, s);
+            n += 1;
+        } else if tag == aukio::detail_TAG_CLEAR {
+            // Entries dropped from the list become 0 and are skipped below.
+            for j in env_list.len { env_list[j] = 0; }
+        } else if tag == aukio::detail_TAG_SET || tag == aukio::detail_TAG_REMOVE {
+            for j in env_list.len { if env_list[j] != 0 && entry_is(env_list[j], bytes[from..to]) { env_list[j] = 0; } }
+            name_from = from;
+            name_to = to;
+        } else if tag == aukio::detail_TAG_VALUE {
+            var entry: u8[>..] = [];
+            entry.append(bytes[name_from..name_to]);
+            entry.push('=');
+            entry.append(bytes[from..to]);
+            let s = c_string(entry);
+            owned.push(s);
+            env_list.push(s);
+        } else if tag == aukio::detail_TAG_DIR {
+            dir = c_string(bytes[from..to]);
+            owned.push(dir);
+        }
+    }
+    put_ptr(argv, n, 0);
+    var envp = environ;
+    if envs {
+        envp = malloc(((env_list.len + 1) * 8) as u64);
+        aukio::detail_require(envp != 0, "aukio: out of memory starting a child");
+        owned.push(envp);
+        var m = 0;
+        for e in env_list {
+            if e != 0 {
+                put_ptr(envp, m, e);
+                m += 1;
+            }
+        }
+        put_ptr(envp, m, 0);
+    }
+    let cpath = c_string(path[..path.len - 1]);
+    owned.push(cpath);
+    let null_path = c_string("/dev/null");
+    owned.push(null_path);
+
+    var attr:    u64 = 0;
+    var actions: u64 = 0;
+    posix_spawnattr_init(attr);
+    posix_spawn_file_actions_init(actions);
+    // POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF.
+    posix_spawnattr_setflags(attr, 17420);
+    put64mask(mask_buf, original);
+    posix_spawnattr_setsigmask(attr, mask_buf);
+    put64mask(old_buf, signal_bit(13));
+    posix_spawnattr_setsigdefault(attr, old_buf);
+    // Every source goes above all targets and sources first, so placing one cannot overwrite another's source.
+    var top: i64 = 2;
+    for m in maps {
+        if m.child_fd > top { top = m.child_fd; }
+        if m.end > top { top = m.end; }
+    }
+    for j in maps.len {
+        let m = maps[j];
+        if m.mode == 1 { posix_spawn_file_actions_adddup2(actions, m.end as i32, (top + 1 + j) as i32); }
+        if m.mode == 0 { posix_spawn_file_actions_addopen(actions, (top + 1 + j) as i32, null_path, 2, 0); }
+    }
+    for j in maps.len {
+        let m = maps[j];
+        if m.mode == 2 {
+            posix_spawn_file_actions_addinherit_np(actions, m.child_fd);
+        } else {
+            posix_spawn_file_actions_adddup2(actions, (top + 1 + j) as i32, m.child_fd);
+            posix_spawn_file_actions_addclose(actions, (top + 1 + j) as i32);
+        }
+    }
+    if dir != 0 { posix_spawn_file_actions_addchdir_np(actions, dir); }
+    var child: i32 = 0;
+    let r = posix_spawn(child, cpath, actions, attr, argv, envp);
+    posix_spawn_file_actions_destroy(actions);
+    posix_spawnattr_destroy(attr);
+    for q in owned { free(q); }
+    if r != 0 { return failure(r); }
+    var i: i64 = -1;
+    for j in children.len { if !children[j].used { i = j; break; } }
+    if i < 0 {
+        children.push(ChildRec {});
+        i = children.len - 1;
+    }
+    children[i] = ChildRec { child, true, false, false, false, 0 };
+    sys = i;
+    pid = child;
+    return 0;
+}
+
+// A task waits for child `i` to end: watch it with `EVFILT_PROC`, one-shot. A child that has already ended (kqueue
+// refuses a process that is gone, and one that ended just before may never report) is reported by the next wait.
+fn proc_arm(i: i64, handle: u64) {
+    let c .= children[i];
+    c.handle = handle;
+    c.armed = true;
+    put_change_note(0, c.pid as u64, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, handle);
+    if apply(1) != 0 || exited(c.pid) {
+        if !c.late {
+            c.late = true;
+            late_children += 1;
+        }
+    }
+}
+
+// The wait for child `i` ended.
+fn proc_disarm(i: i64) {
+    let c .= children[i];
+    c.armed = false;
+    put_change_note(0, c.pid as u64, EVFILT_PROC, EV_DELETE, NOTE_EXIT, 0);
+    apply(1);
+    if c.late {
+        c.late = false;
+        late_children -= 1;
+    }
+}
+
+fn report_late_children() {
+    for k in children.len {
+        if children[k].late {
+            children[k].late = false;
+            late_children -= 1;
+            if children[k].armed { aukio::detail_os_event(children[k].handle, aukio::detail_READABLE); }
+        }
+    }
+}
+
+// Whether child `pid` has ended, without reaping it.
+fn exited(pid: i32) -> bool {
+    for k in 128 { info128[k] = 0; }
+    // waitid(P_PID, pid, WEXITED | WNOHANG | WNOWAIT); si_pid at offset 12 is set once it has.
+    if waitid(1, pid, info128, 4 | 1 | 32) < 0 { return errno() == 10; }
+    var v: i64 = 0;
+    for k in 4 { v = v | ((info128[12 + k] as i64) << (8 * k)); }
+    return v != 0;
+}
+
+// Whether child `i` has ended. When it has, whatever it left in its process group is killed, it is reaped, and its
+// exit code or signal is filled in: 1. 0 while it runs.
+fn proc_poll(i: i64, asked: i32, code: i32&, signal: i32&) -> i64 {
+    let c .= children[i];
+    if !exited(c.pid) { return 0; }
+    kill(0 - c.pid, 9);
+    var status: i32 = 0;
+    var r:      i32 = -1;
+    loop {
+        r = waitpid(c.pid, status, 0);
+        if r < 0 && errno() == 4 { continue; }
+        break;
+    }
+    if r < 0 {
+        code = -1;
+        signal = 0;
+        return 1;
+    }
+    if status & 127 == 0 {
+        code = (status >> 8) & 255;
+        signal = 0;
+    } else {
+        code = -1;
+        signal = status & 127;
+    }
+    return 1;
+}
+
+// Sends `sig` to child `i`'s whole process group (it leads one). Zero, or the failure; a group that is already gone
+// is not a failure.
+fn proc_signal(i: i64, sig: i32) -> i64 {
+    if kill(0 - children[i].pid, sig) < 0 {
+        let e = errno();
+        if e != 3 { return failure(e); }
+    }
+    return 0;
+}
+
+// Forgets child `i`. One that was not reaped yet (`reaped` false) stays as an orphan until `reap_orphans` reaps it.
+fn proc_release(i: i64, reaped: bool) {
+    proc_disarm(i);
+    if reaped { children[i].used = false; } else { children[i].orphan = true; }
+}
+
+// Reaps the orphans that have ended.
+fn reap_orphans() {
+    for k in children.len {
+        if children[k].used && children[k].orphan {
+            var status: i32 = 0;
+            let r = waitpid(children[k].pid, status, 1);
+            if r == children[k].pid || (r < 0 && errno() == 10) {
+                children[k].used = false;
+                children[k].orphan = false;
+            }
+        }
+    }
 }

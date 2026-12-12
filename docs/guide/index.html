@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, and a deterministic simulation backend.">
+  <meta name="description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, child processes, and a deterministic simulation backend.">
   <meta name="theme-color" content="#101419">
   <meta property="og:title" content="Guides · Aukio">
-  <meta property="og:description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, and a deterministic simulation backend.">
+  <meta property="og:description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, child processes, and a deterministic simulation backend.">
 
   <title>Guides · Aukio</title>
   <link rel="canonical" href="https://nicodes.github.io/aukio/guide/">
@@ -43,6 +43,13 @@
 <a href="#platform-sockets">Platform notes</a>
 <a href="#measured">How it compares with Tokio</a>
 <a href="#from-tokio">Coming from Tokio</a></div></details>
+      <details open><summary>Child processes</summary><div class="on-page-subsections" role="group" aria-label="Child processes topics"><a href="#processes">Starting a child</a>
+<a href="#pipes">Reading and writing</a>
+<a href="#extra-pipes">Extra pipes</a>
+<a href="#stopping">Waiting and stopping</a>
+<a href="#terminal-safety">A full-screen terminal stays yours</a>
+<a href="#sim-children">Scripted children in tests</a>
+<a href="#platform-processes">Platform notes</a></div></details>
       <details open><summary>Driving Aukio from your own loop</summary><div class="on-page-subsections" role="group" aria-label="Driving Aukio from your own loop topics"><a href="#own-loop">Three ways to drive it</a>
 <a href="#deadlines">Pace with absolute deadlines</a>
 <a href="#early-wake">Waking early on input</a>
@@ -366,7 +373,7 @@ echoed 13 bytes</pre></figure>
   <h3 id="close">Closing gracefully</h3>
   <p>Closing a socket that still has unread data sends a reset, and the peer sees <code>aukio::Err.Reset</code> instead of end of file. To end a conversation cleanly, call <code>aukio::shutdown_write</code> (the peer reads what you sent, then end of file), read until your own end of file, then <code>aukio::close</code>. Writing after <code>shutdown_write</code> fails with <code>aukio::Err.Closed</code>. A write that was stopped by <code>aukio::timeout</code> or a select leaves the stream in the middle of a message: close it. <code>aukio::close_listener</code> stops listening and drops connections still queued.</p>
   <h3 id="handlers">Handler tasks and shutting down</h3>
-  <p>A server starts one task per connection with <code>aukio::spawn_detached</code>, or keeps the handle and waits for it later: <code>aukio::join(tasks, handle)</code>, or <code>aukio::join_token(aukio::token_of(handle))</code>, which needs no type and keeps a coroutine's frame the same size however many kinds of handler it can start. <code>aukio::shutdown(tasks, deadline_ms)</code> cancels every task, lets them clean up until the deadline, kills the rest and then closes every socket and listener that is still open. A task blocked in <code>aukio::read</code> or <code>aukio::accept</code> returns <code>aukio::Err.Cancelled</code> when it is cancelled; its stream is still its own to close.</p>
+  <p>A server starts one task per connection with <code>aukio::spawn_detached</code>, or keeps the handle and waits for it later: <code>aukio::join(tasks, handle)</code>, or <code>aukio::join_token(aukio::token_of(handle))</code>, which needs no type and keeps a coroutine's frame the same size however many kinds of handler it can start. <code>aukio::shutdown(tasks, deadline_ms)</code> cancels every task, lets them clean up until the deadline, kills the rest and then closes every socket and listener that is still open, and kills and reaps every child process still running. A task blocked in <code>aukio::read</code> or <code>aukio::accept</code> returns <code>aukio::Err.Cancelled</code> when it is cancelled; its stream is still its own to close.</p>
   <h3 id="platform-sockets">Platform notes</h3>
   <p>Linux registers each socket once, edge triggered (<code>EPOLLET</code>), and macOS does the same with <code>EV_CLEAR</code>. A call tries the system call only when the cached readiness says it can succeed, so an echo round trip costs one read and one write. Writes never raise <code>SIGPIPE</code> (<code>MSG_NOSIGNAL</code> on Linux, <code>SO_NOSIGPIPE</code> on macOS, and the signal is ignored when the backend starts). Listeners reuse their address, so a restarted server does not wait out old connections; pass <code>reuse_port</code> to <code>aukio::tcp_listen</code> to let several listeners share a port. macOS has no <code>accept4</code> or <code>SOCK_NONBLOCK</code>, so Aukio sets the flags with <code>fcntl</code> and checks at start-up that they took. On macOS, a connection can take a moment to appear at <code>accept</code> after a local <code>connect</code> returns; <code>aukio::accept</code> waits for it. Windows reports <code>aukio::Err.Unsupported</code> from <code>aukio::tcp_listen</code> and <code>aukio::tcp_socket</code> for now.</p>
   <h3 id="measured">How it compares with Tokio</h3>
@@ -400,10 +407,121 @@ echoed 13 bytes</pre></figure>
       <tr><td><code>TcpStream::connect</code></td><td><code>aukio::tcp_socket</code> and <code>aukio::connect</code>, so a timeout cannot leak the socket</td></tr>
       <tr><td><code>AsyncRead</code>, <code>AsyncWrite</code></td><td><code>aukio::read</code>, <code>aukio::write</code>, <code>aukio::write_all</code> into slices you own</td></tr>
       <tr><td><code>mpsc::channel</code>, <code>oneshot</code>, <code>Notify</code></td><td><code>aukio::channel</code>, <code>aukio::Oneshot</code>, <code>aukio::Notify</code></td></tr>
+      <tr><td><code>tokio::process::Command</code>, <code>Child</code></td><td><code>aukio::command</code>, <code>aukio::spawn_process</code>, <code>aukio::wait_child</code>, <code>aukio::read_line</code>, <code>aukio::write_pipe_all</code></td></tr>
       <tr><td><code>tokio::time::pause</code></td><td><code>aukio_testing::use_sim</code> with its virtual clock</td></tr>
     </tbody>
   </table></div>
   <p>Differences that matter: every Aukio loop is single threaded; coroutines are <code>aukio::*</code> functions; buffers live in your own storage, not in the coroutine; and there is no unbounded channel.</p>
+</section>
+<section>
+  <h2 id="processes">Child processes</h2>
+  <h3 id="spawn-child">Starting a child</h3>
+  <p>Build a command with <code>aukio::command(program)</code>, add arguments with <code>aukio::arg</code>, change the environment with <code>aukio::set_env</code>, <code>aukio::remove_env</code> and <code>aukio::clear_env</code>, and the directory with <code>aukio::current_dir</code>. Each standard stream is an <code>aukio::Stdio</code>: <code>Null</code> (the default), <code>Pipe</code> or <code>Inherit</code>, set with <code>aukio::set_stdin</code>, <code>aukio::set_stdout</code> and <code>aukio::set_stderr</code>. <code>aukio::spawn_process(cmd)</code> starts the child and returns an <code>aukio::Spawned</code>: an error, or an <code>aukio::Child</code> with its pipes. It never waits, and it consumes the command whatever happens; <code>aukio::discard_command</code> drops one you decide not to start. A program name without a path separator is looked up on the PATH, the child's own when the command sets one, the way <code>execvp</code> does, and <code>aukio::find_program(name, out)</code> does the same lookup without running anything, to tell whether a program is installed and where. A missing program is <code>aukio::Err.NotFound</code>.</p>
+  <h3 id="pipes">Reading and writing</h3>
+  <p><code>aukio::read_pipe</code> reads what is there into a slice you own (0 at the end), <code>aukio::write_pipe_all</code> writes all of a slice, waiting while the pipe is full, and <code>aukio::close_pipe</code> closes your end; closing the child's stdin is how it learns that no more input comes. <code>aukio::read_line</code> reads one line, without its line break, and <code>aukio::read_until(pipe, delim, out)</code> reads up to any delimiter byte, such as NUL for NUL-delimited messages. Both return an <code>aukio::Line</code>: the byte count, whether the delimiter ended it, and <code>aukio::Err.Invalid</code> with the first <code>out.len</code> bytes when the message is longer than <code>out</code>, so the length of <code>out</code> is the maximum message size; the next call continues the same message. Bytes read past the delimiter stay in the runtime for the next call, so a read stopped by <code>aukio::timeout</code> or cancellation loses nothing. The example below supervises a line-oriented child, a small Goose program, over its stdin and stdout.</p>
+  <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>supervisor-tasks.goose</strong><button type="button" class="copy" data-copy aria-label="Copy supervisor-tasks.goose" hidden></button></div><pre tabindex="0"><code>// tasks.goose: drive a line-oriented child program (engine.goose, run by `goose run`) over its stdin and stdout.
+var line:       u8[1024] = [0; 1024];                 // a coroutine cannot lend its own locals: buffers are globals
+var goose_path: u8[1024] = [0; 1024];
+
+fn request(k: i64) -&gt; const u8[:] {
+    if k == 0 { return &quot;1 2 3\n&quot;; }
+    if k == 1 { return &quot;40 2\n&quot;; }
+    return &quot;-7 7\n&quot;;
+}
+
+coro fn supervise() yield aukio::Waits resume aukio::Event {
+    let found = aukio::find_program(&quot;goose&quot;, goose_path);   // a PATH lookup, without running anything
+    guard found.err == aukio::Err.Ok else { print(&quot;goose is not on the PATH&quot;); return; }
+    let cmd = aukio::command(goose_path[..found.n]);
+    aukio::arg(cmd, &quot;run&quot;);
+    aukio::arg(cmd, &quot;examples/supervisor/engine.goose&quot;);
+    aukio::set_stdin(cmd, aukio::Stdio.Pipe);                 // stdio is Null unless asked for
+    aukio::set_stdout(cmd, aukio::Stdio.Pipe);
+    var c = cmd;
+    let started = aukio::spawn_process(c);
+    guard started.err == aukio::Err.Ok else { print(&quot;could not start the engine: &quot;, started.err); return; }
+    var child = started.child;
+    for k in 3 {
+        aukio::write_pipe_all(child.stdin, request(k));       // waits while the pipe is full
+        let r = aukio::read_line(child.stdout, line);         // one line, at most line.len bytes
+        guard r.err == aukio::Err.Ok &amp;&amp; r.delimited else { print(&quot;the engine stopped answering&quot;); break; }
+        print(&quot;sum of &quot;, request(k)[..request(k).len - 1], &quot; is &quot;, line[..r.n]);
+    }
+    aukio::close_pipe(child.stdin);                           // end of input: the engine exits
+    let t = aukio::timeout(5000, aukio::wait_child { child });
+    if t.finished {
+        print(&quot;engine exited with code &quot;, result(t.child).code);
+    } else {
+        let e = aukio::stop_child(child, 1000);               // terminate, wait up to 1 s, then kill
+        print(&quot;engine stopped by signal &quot;, e.signal);
+    }
+    aukio::release_child(child);                              // frees the record, closes pipes still open
+}
+
+root struct Tasks { supervisors: aukio::Cell&lt;supervise&gt;[&gt;..] = [] }
+var tasks: Tasks = Tasks { .. };</code></pre></div>
+  <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>supervisor-main.goose</strong><button type="button" class="copy" data-copy aria-label="Copy supervisor-main.goose" hidden></button></div><pre tabindex="0"><code>import aukio from &quot;../..&quot;;
+import platform.aukio;
+import tasks;
+
+fn main() {
+    aukio::spawn_detached(tasks, supervise {});
+    aukio::run(tasks);
+}</code></pre></div>
+  <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>supervisor-engine.goose</strong><button type="button" class="copy" data-copy aria-label="Copy supervisor-engine.goose" hidden></button></div><pre tabindex="0"><code>// engine.goose: the child of the supervisor example. Reads lines of whole numbers and answers each with their sum.
+import os;
+
+fn main() {
+    var text: u8[&gt;..] = [];
+    while read_line(text) {
+        var sum:   i64 = 0;
+        var value: i64 = 0;
+        var sign:  i64 = 1;
+        for c in text {
+            if c == &#x27;-&#x27; { sign = -1; }
+            if c &gt;= &#x27;0&#x27; &amp;&amp; c &lt;= &#x27;9&#x27; { value = value * 10 + (c - &#x27;0&#x27;); }
+            if c == &#x27; &#x27; {
+                sum += sign * value;
+                value = 0;
+                sign = 1;
+            }
+        }
+        print(sum + sign * value);
+        flush_stdout();
+        text.resize(0);
+    }
+}</code></pre></div>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>mise exec -- goose run examples/supervisor/main.goose</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption><pre>sum of 1 2 3 is 6
+sum of 40 2 is 42
+sum of -7 7 is 0
+engine exited with code 0</pre></figure>
+  <h3 id="extra-pipes">Extra pipes</h3>
+  <p><code>aukio::extra_pipe(cmd, 3, aukio::Flow.ToChild)</code> adds a pipe beyond the standard three, which the child finds as descriptor 3. It returns an <code>aukio::ExtraPipe</code> holding the parent's <code>aukio::Pipe</code>, read and written with the same coroutines, and the number the child knows it by. Up to 8 extra pipes may use descriptors 3 to 255. The number is the descriptor on Linux and macOS. On Windows it is the value of the pipe handle the child inherits, which is what a program that takes handle numbers on its command line wants, and the pipe is also the child's C runtime descriptor 3, for a program that reads descriptors. Put the number on the command line before spawning:</p>
+  <pre tabindex="0"><code>let cmd = aukio::command(program);
+let to = aukio::extra_pipe(cmd, 3, aukio::Flow.ToChild);      // the child reads commands here
+let from = aukio::extra_pipe(cmd, 4, aukio::Flow.FromChild);  // and writes replies here
+aukio::arg(cmd, number_text(to.number));                      // your own formatting
+aukio::arg(cmd, number_text(from.number));
+var c = cmd;
+var child = aukio::spawn_process(c).child;
+aukio::write_pipe_all(to.pipe, request);                      // a NUL-terminated message
+let reply = aukio::read_until(from.pipe, 0, message);         // `message` may be megabytes long</code></pre>
+  <p>The child inherits nothing else: every other descriptor is closed in it on Linux and macOS, and on Windows only the listed handles are inherited.</p>
+  <h3 id="stopping">Waiting and stopping</h3>
+  <p><code>aukio::wait_child</code> waits for the child to end and returns an <code>aukio::Exit</code>: the exit code, or the signal that ended it with code -1. <code>aukio::try_wait</code> asks without waiting and returns <code>aukio::Err.Again</code> while the child runs. <code>aukio::terminate_child</code> asks it to stop (SIGTERM), <code>aukio::kill_child</code> ends it (SIGKILL), and <code>aukio::stop_child(child, grace_ms)</code> does both: terminate, wait up to the grace period, then kill. Signals go to the child's whole process group, so whatever it started ends with it. <code>aukio::release_child</code> frees the runtime's record, killing a child still running and closing its pipes. Use <code>aukio::child_id</code> for its process id. A child outlives the task that started it: when a supervising task is cancelled, it should stop its child in its cancel path, as <code>aukio::stop_child</code> continues after a cancel by killing.</p>
+  <h3 id="terminal-safety">A full-screen terminal stays yours</h3>
+  <p>Every child starts in a session or process group of its own with no controlling terminal (Linux and macOS) and, on Windows, with no console of the parent's unless one of its streams is inherited from it. With the default <code>Null</code> streams it cannot read the keyboard or write over the parent's screen, and Ctrl+C in the parent's terminal does not reach it. Only <code>aukio::Stdio.Inherit</code> hands it the parent's streams.</p>
+  <h3 id="sim-children">Scripted children in tests</h3>
+  <p>Under <code>aukio_testing::use_sim</code>, <code>aukio::spawn_process</code> starts a scripted child instead: <code>aukio_testing::script(name)</code> declares one that a command for <code>name</code> starts, <code>aukio_testing::script_output</code> writes data to its stdout, stderr or an extra pipe at a virtual time, <code>aukio_testing::script_exit</code> and <code>aukio_testing::script_exit_on_eof</code> end it, and <code>aukio_testing::script_ignore_terminate</code> makes it ignore terminate. Afterwards <code>aukio_testing::script_input</code>, <code>aukio_testing::script_input_closed</code>, <code>aukio_testing::script_args</code>, <code>aukio_testing::script_started</code> and <code>aukio_testing::script_ended</code> tell what the supervisor did. The repository's <code>tests/unit/process.goose</code> is such a test.</p>
+  <h3 id="platform-processes">Platform notes</h3>
+  <ul>
+    <li><strong>Linux</strong> starts a child with <code>fork</code> and <code>execv</code>. Before exec the child starts a new session, asks to be killed when the parent dies (<code>PR_SET_PDEATHSIG</code>), marks every other descriptor close-on-exec and gets back the signal mask and SIGPIPE setting the program started with. Its exit is watched through a pidfd in epoll (Linux 5.3); without pidfds a waited-for child is checked every 10 ms.</li>
+    <li><strong>macOS</strong> uses <code>posix_spawn</code> with <code>POSIX_SPAWN_SETSID</code> and <code>POSIX_SPAWN_CLOEXEC_DEFAULT</code> (macOS 10.15 or later) and watches the exit with kqueue's <code>EVFILT_PROC</code>.</li>
+    <li><strong>Windows</strong> uses <code>CreateProcessW</code> with an explicit handle list, starts the child suspended, puts it in a job object of its own that kills everything in it when closed, and then resumes it. Pipes are overlapped named pipes. Windows has no signals: terminate and kill both end the job at once, and the exit reports the signal Aukio asked for. Batch files (<code>.bat</code>, <code>.cmd</code>) are refused with <code>aukio::Err.Unsupported</code>, because their arguments cannot be quoted safely; run <code>cmd.exe</code> yourself if you need one.</li>
+    <li><strong>When a child ends</strong> (Linux and macOS), whatever is left in its process group is killed before it is reaped, so nothing it started outlives it and no zombie stays. A grandchild that started its own session escapes this, as it would anywhere.</li>
+    <li><strong>At <code>aukio::shutdown</code></strong>, once the tasks are gone or the deadline passed, every child still running is killed with its group or job and reaped, and its pipes are closed; its record stays until <code>aukio::release_child</code>. For a graceful stop, let the supervising task call <code>aukio::stop_child</code> when it is cancelled.</li>
+    <li><strong>If the program itself is killed outright</strong>, Linux kills its direct children (not their own children) and Windows kills every job, so whole trees. macOS has no such mechanism: a child keeps running and sees its pipes end, which a well-behaved child treats as a reason to exit.</li>
+  </ul>
 </section>
 <section>
   <h2 id="own-loop">Driving Aukio from your own loop</h2>
@@ -605,7 +723,7 @@ the runtime holds 0 timers, wait entries and streams</pre></figure>
     <li>Take a channel or other shared structure by reference (<code>ch: aukio::Channel&lt;T&gt;&amp;</code>) in a coroutine.</li>
   </ul>
   <h3 id="examples">The examples</h3>
-  <p>Each example is two files in <code>examples/NAME/</code> and a download here: <a href="../assets/hello-tasks.goose" download>hello</a>, <a href="../assets/echo-tasks.goose" download>echo</a>, <a href="../assets/client-tasks.goose" download>client</a>, <a href="../assets/gameloop-tasks.goose" download>game loop</a>, <a href="../assets/timeouts-tasks.goose" download>timeouts</a> and <a href="../assets/channels-tasks.goose" download>channels</a> and <a href="../assets/simulation-tasks.goose" download>simulation</a> (the task files; each has a matching <code>-main.goose</code>).</p>
+  <p>Each example is two files in <code>examples/NAME/</code> and a download here: <a href="../assets/hello-tasks.goose" download>hello</a>, <a href="../assets/echo-tasks.goose" download>echo</a>, <a href="../assets/client-tasks.goose" download>client</a>, <a href="../assets/gameloop-tasks.goose" download>game loop</a>, <a href="../assets/timeouts-tasks.goose" download>timeouts</a> and <a href="../assets/channels-tasks.goose" download>channels</a>, <a href="../assets/simulation-tasks.goose" download>simulation</a> and <a href="../assets/supervisor-tasks.goose" download>supervisor</a> (the task files; each has a matching <code>-main.goose</code>, and the supervisor's child is <a href="../assets/supervisor-engine.goose" download>supervisor-engine.goose</a>).</p>
 </section>
 
   </article>
