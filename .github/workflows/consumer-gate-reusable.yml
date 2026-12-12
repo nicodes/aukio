@@ -59,13 +59,13 @@ jobs:
           # Who imports whom, from the pins in each consumer's root files (December 2026). Edit here when a repository
           # starts or stops importing a library; the rewrite step fails when a listed consumer no longer imports it.
           CONSUMERS = {
-              "aukio": ["puffin", "aukio-postgres", "aukio-goose-tls", "termcade", "termcade-be"],
+              "aukio": ["puffin", "aukio-postgres", "aukio-goose-tls", "termcade", "termcade-be", "orpheo"],
               "puffin": ["termcade-be"],
               "aukio-postgres": ["termcade-be"],
               "aukio-goose-tls": [],
               "goose-tls": ["aukio-goose-tls", "goose-clerk", "termcade", "termcade-be"],
               "goose-clerk": ["termcade", "termcade-be"],
-              "loon": ["termcade", "termcade-be"],
+              "loon": ["termcade", "termcade-be", "orpheo"],
               "emden": ["termcade", "termcade-be"],
               "gabble": ["termcade"],
           }
@@ -76,6 +76,7 @@ jobs:
               "goose-clerk": ("nicodes/goose-clerk", False),
               "termcade": ("aviorstudio/termcade", False),
               "termcade-be": ("aviorstudio/termcade-be", True),
+              "orpheo": ("nicodes/orpheo", False),
           }
           library, candidate = os.environ["LIBRARY"], os.environ["CANDIDATE"]
           if library not in CONSUMERS:
