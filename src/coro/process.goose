@@ -22,6 +22,7 @@ coro fn aukio::read_pipe(p: aukio::Pipe, out: u8[:]) -> aukio::Io yield aukio::W
         if aukio::detail_budget_spent() {
             let e = aukio::yield_now();
             if e != aukio::Err.Ok { return aukio::Io { 0, e }; }
+            if !aukio::detail_source_live(p.source) { return aukio::Io { 0, aukio::Err.Closed }; }
         }
         aukio::detail_pipe_index(p);
         let r = aukio::detail_pipe_try_read_any(p.source, out);
@@ -33,6 +34,8 @@ coro fn aukio::read_pipe(p: aukio::Pipe, out: u8[:]) -> aukio::Io yield aukio::W
         w.items.push(aukio::Interest.Readable { p.source });
         let ev = yield w;
         if aukio::detail_is_cancel(ev) { return aukio::Io { 0, aukio::Err.Cancelled }; }
+        // The pipe was closed by another task while this one waited.
+        if !aukio::detail_source_live(p.source) { return aukio::Io { 0, aukio::Err.Closed }; }
     }
 }
 
@@ -48,6 +51,7 @@ coro fn aukio::read_until(p: aukio::Pipe, delim: u8, out: u8[:]) -> aukio::Line 
         if aukio::detail_budget_spent() {
             let e = aukio::yield_now();
             if e != aukio::Err.Ok { return aukio::Line { e, 0, false }; }
+            if !aukio::detail_source_live(p.source) { return aukio::Line { aukio::Err.Closed, 0, false }; }
         }
         aukio::detail_pipe_index(p);
         let r = aukio::detail_pipe_try_until(p.source, delim, out);
@@ -59,6 +63,8 @@ coro fn aukio::read_until(p: aukio::Pipe, delim: u8, out: u8[:]) -> aukio::Line 
         w.items.push(aukio::Interest.Readable { p.source });
         let ev = yield w;
         if aukio::detail_is_cancel(ev) { return aukio::Line { aukio::Err.Cancelled, 0, false }; }
+        // The pipe was closed by another task while this one waited.
+        if !aukio::detail_source_live(p.source) { return aukio::Line { aukio::Err.Closed, 0, false }; }
     }
 }
 
@@ -78,6 +84,7 @@ coro fn aukio::write_pipe(p: aukio::Pipe, data: const u8[:]) -> aukio::Io yield 
         if aukio::detail_budget_spent() {
             let e = aukio::yield_now();
             if e != aukio::Err.Ok { return aukio::Io { 0, e }; }
+            if !aukio::detail_source_live(p.source) { return aukio::Io { 0, aukio::Err.Closed }; }
         }
         aukio::detail_pipe_index(p);
         let r = aukio::detail_pipe_try_write_any(p.source, data);
@@ -89,6 +96,8 @@ coro fn aukio::write_pipe(p: aukio::Pipe, data: const u8[:]) -> aukio::Io yield 
         w.items.push(aukio::Interest.Writable { p.source });
         let ev = yield w;
         if aukio::detail_is_cancel(ev) { return aukio::Io { 0, aukio::Err.Cancelled }; }
+        // The pipe was closed by another task while this one waited.
+        if !aukio::detail_source_live(p.source) { return aukio::Io { 0, aukio::Err.Closed }; }
     }
 }
 

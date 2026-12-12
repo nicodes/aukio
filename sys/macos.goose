@@ -73,6 +73,10 @@ extern "aukio_libc" {
     fn waitpid(pid: i32, status: i32&, options: i32) -> i32;
     fn kill(pid: i32, sig: i32) -> i32;
     fn access(path: const u8&, mode: i32) -> i32;
+    fn getcwd(buf: u8[4096]&, n: u64) -> u64;
+    // `struct sigaction` on macOS: the handler, a 32-bit mask and the flags, 16 bytes.
+    fn sigaction(sig: i32, act: u8[16]&, old: u64) -> i32;
+    fn sigaction_get(sig: i32, act: u64, old: u8[16]&) -> i32 = "sigaction";
 }
 
 // kqueue filters and flags.
@@ -164,7 +168,19 @@ fn clock_ns() -> i64 { return clock_gettime_nsec_np(8) as i64; }
 fn init() {
     kq = kqueue();
     aukio::detail_require(kq >= 0, "aukio: kqueue failed");
-    signal(13, 1);
+    // SIGPIPE as the program started with it is what children get back.
+    original_sigpipe = signal(13, 1);
+    // A child's exit status needs SIGCHLD at its default: an inherited "ignore" (or SA_NOCLDWAIT) lets the kernel reap
+    // children at once and lose their status.
+    var act: u8[16] = [0; 16];
+    sigaction_get(20, 0, act);
+    var handler: u64 = 0;
+    for k in 8 { handler = handler | ((act[k] as u64) << (8 * k)); }
+    let flags: i64 = act[12];
+    if handler == 1 || flags & 32 != 0 {
+        for k in 16 { act[k] = 0; }
+        sigaction(20, act, 0);
+    }
     sigprocmask_get(1, 0, old_buf);
     original = get64mask(old_buf);
     fcntl_self_test();
@@ -260,6 +276,18 @@ fn resize_end() {}
 // waiting; NO_DEADLINE waits for ever) or until a descriptor or signal reports something, and reports what it found.
 // `kevent` takes its timeout as a `timespec`, so the wait ends on the nanosecond.
 fn wait(until: i64) {
+    if orphans > 0 { reap_orphans(); }
+    if orphans == 0 {
+        wait_os(until);
+        return;
+    }
+    // Released children that have not ended yet are reaped as soon as they have: look every 10 milliseconds.
+    let cap = clock_ns() + 10000000;
+    wait_os(if until > cap { cap } else { until });
+    reap_orphans();
+}
+
+fn wait_os(until: i64) {
     settle_signals();
     var n: i32 = 0;
     if late_children > 0 {
@@ -567,10 +595,25 @@ fn find(base: const u8&, first: u8, start: const u8&, c: u8, n: i64) -> i64 {
 // Pathnames the runtime gives programs use `/` only.
 let WINDOWS_PATHS: bool = false;
 
-struct ChildRec { pid: i32 = 0, used: bool = false, orphan: bool = false, late: bool = false, armed: bool = false, handle: u64 = 0 }
-var children:      ChildRec[>..] = [];
-var late_children: i64           = 0;
-var info128:       u8[128]       = [0; 128];
+// `reaped`: its status was collected; `lost`: someone else reaped it (SIGCHLD ignored after the runtime started), so
+// its process id may belong to another process now and is never signalled again.
+struct ChildRec {
+    pid:    i32  = 0,
+    used:   bool = false,
+    orphan: bool = false,
+    late:   bool = false,
+    armed:  bool = false,
+    reaped: bool = false,
+    lost:   bool = false,
+    handle: u64  = 0,
+}
+// Released children that have not been reaped yet.
+var orphans: i64 = 0;
+// The SIGPIPE disposition the program started with.
+var original_sigpipe: u64           = 0;
+var children:         ChildRec[>..] = [];
+var late_children:    i64           = 0;
+var info128:          u8[128]       = [0; 128];
 
 // Opens a pipe for a child: the parent's end nonblocking, both ends close-on-exec. Zero, or the failure.
 fn pipe_open(parent_reads: bool, parent_end: i64&, child_end: i64&) -> i64 {
@@ -631,6 +674,23 @@ fn pipe_close(fd: i64) { close(fd as i32); }
 
 // Closes the parent's copy of a child's end.
 fn child_end_close(fd: i64) { if fd >= 0 { close(fd as i32); } }
+
+// Writes the absolute form of `path` into `out`: `path` itself when it starts with `/`, else it after the current
+// directory. False when the current directory cannot be read.
+fn absolute(path: const u8[:], out: u8[>..]&) -> bool {
+    if path.len > 0 && path[0] == '/' {
+        out.append(path);
+        return true;
+    }
+    var buf: u8[4096] = [0; 4096];
+    if getcwd(buf, 4096) == 0 { return false; }
+    var n = 0;
+    while n < 4096 && buf[n] != 0 { n += 1; }
+    out.append(buf[..n]);
+    if n == 0 || buf[n - 1] != '/' { out.push('/'); }
+    out.append(path);
+    return true;
+}
 
 // Whether `path` (NUL-free) names a regular file this process may execute.
 fn is_program(path: const u8[:]) -> bool {
@@ -766,7 +826,8 @@ fn spawn(bytes: const u8[:], path: const u8[:], maps: const aukio::detail_Map[:]
     posix_spawnattr_setflags(attr, 17420);
     put64mask(mask_buf, original);
     posix_spawnattr_setsigmask(attr, mask_buf);
-    put64mask(old_buf, signal_bit(13));
+    // SIGPIPE back to its default, unless the program started with it ignored: then the child keeps it ignored.
+    put64mask(old_buf, if original_sigpipe == 1 { 0 } else { signal_bit(13) });
     posix_spawnattr_setsigdefault(attr, old_buf);
     // Every source goes above all targets and sources first, so placing one cannot overwrite another's source.
     var top: i64 = 2;
@@ -801,7 +862,7 @@ fn spawn(bytes: const u8[:], path: const u8[:], maps: const aukio::detail_Map[:]
         children.push(ChildRec {});
         i = children.len - 1;
     }
-    children[i] = ChildRec { child, true, false, false, false, 0 };
+    children[i] = ChildRec { child, true, false, false, false, false, false, 0 };
     sys = i;
     pid = child;
     return 0;
@@ -844,21 +905,31 @@ fn report_late_children() {
     }
 }
 
-// Whether child `pid` has ended, without reaping it.
-fn exited(pid: i32) -> bool {
+// Whether child `pid` has ended, without reaping it: 1 when it has, 0 while it runs, -1 when it is not this process's
+// child any more (reaped elsewhere).
+fn state(pid: i32) -> i64 {
     for k in 128 { info128[k] = 0; }
     // waitid(P_PID, pid, WEXITED | WNOHANG | WNOWAIT); si_pid at offset 12 is set once it has.
-    if waitid(1, pid, info128, 4 | 1 | 32) < 0 { return errno() == 10; }
+    if waitid(1, pid, info128, 4 | 1 | 32) < 0 { return if errno() == 10 { -1 } else { 0 }; }
     var v: i64 = 0;
     for k in 4 { v = v | ((info128[12 + k] as i64) << (8 * k)); }
-    return v != 0;
+    return if v != 0 { 1 } else { 0 };
 }
 
-// Whether child `i` has ended. When it has, whatever it left in its process group is killed, it is reaped, and its
-// exit code or signal is filled in: 1. 0 while it runs.
+fn exited(pid: i32) -> bool { return state(pid) != 0; }
+
+// Whether child `i` has ended. When it has, whatever it left in its process group is killed while it is still a
+// zombie (so its process and group ids cannot have been reused), it is reaped, and its exit code or signal is filled
+// in: 1. 0 while it runs. `ECHILD` when its status was taken by someone else: it is never signalled again.
 fn proc_poll(i: i64, asked: i32, code: i32&, signal: i32&) -> i64 {
     let c .= children[i];
-    if !exited(c.pid) { return 0; }
+    if c.lost { return failure(10); }
+    let s = state(c.pid);
+    if s == 0 { return 0; }
+    if s < 0 {
+        c.lost = true;
+        return failure(10);
+    }
     kill(0 - c.pid, 9);
     var status: i32 = 0;
     var r:      i32 = -1;
@@ -868,10 +939,10 @@ fn proc_poll(i: i64, asked: i32, code: i32&, signal: i32&) -> i64 {
         break;
     }
     if r < 0 {
-        code = -1;
-        signal = 0;
-        return 1;
+        c.lost = true;
+        return failure(10);
     }
+    c.reaped = true;
     if status & 127 == 0 {
         code = (status >> 8) & 255;
         signal = 0;
@@ -883,19 +954,28 @@ fn proc_poll(i: i64, asked: i32, code: i32&, signal: i32&) -> i64 {
 }
 
 // Sends `sig` to child `i`'s whole process group (it leads one). Zero, or the failure; a group that is already gone
-// is not a failure.
+// is not a failure. A reaped or lost child is never signalled: its ids may belong to someone else.
 fn proc_signal(i: i64, sig: i32) -> i64 {
-    if kill(0 - children[i].pid, sig) < 0 {
+    let c = children[i];
+    if c.reaped || c.lost { return 0; }
+    if kill(0 - c.pid, sig) < 0 {
         let e = errno();
         if e != 3 { return failure(e); }
     }
     return 0;
 }
 
-// Forgets child `i`. One that was not reaped yet (`reaped` false) stays as an orphan until `reap_orphans` reaps it.
+// Forgets child `i`. One that was not reaped yet stays as an orphan that the runtime reaps from its loop once it has
+// ended (it was killed with its group before), so it never stays a zombie and the release never waits.
 fn proc_release(i: i64, reaped: bool) {
     proc_disarm(i);
-    if reaped { children[i].used = false; } else { children[i].orphan = true; }
+    let c .= children[i];
+    if c.reaped || c.lost || reaped {
+        c.used = false;
+    } else {
+        c.orphan = true;
+        orphans += 1;
+    }
 }
 
 // Reaps the orphans that have ended.
@@ -907,6 +987,7 @@ fn reap_orphans() {
             if r == children[k].pid || (r < 0 && errno() == 10) {
                 children[k].used = false;
                 children[k].orphan = false;
+                orphans -= 1;
             }
         }
     }

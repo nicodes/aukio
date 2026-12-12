@@ -4,13 +4,15 @@
 // children at once, a child that outlives a cancelled task, extra pipes on descriptors 3 and 4 with a multi-megabyte
 // message, environment and directory, terminal safety and shutdown. The same program runs on both Goose backends.
 //
-//     goose run tests/process/main.goose -- <python> <path of child.py>
+//     goose run tests/process/main.goose -- <python> <path of child.py> <fixture directory>
 import aukio from "../..";
 import platform.aukio;
 import os;
 
 var python: u8[>..] = [];
 var script: u8[>..] = [];
+// A directory the harness prepared, relative to the working directory: tool.sh, a decoy other/<fixture>/tool.sh, x.bat.
+var fixture: u8[>..] = [];
 
 // Buffers live in globals: a coroutine cannot lend its own locals to the coroutines it calls.
 var line_bufs: u8[65536]    = [0; 65536];
@@ -448,6 +450,185 @@ coro fn terminal_safety() yield aukio::Waits resume aukio::Event {
     aukio::release_child(child);
 }
 
+// ---- regressions from review ----
+
+// Joins the fixture directory and a name.
+fn fixture_path(name: const u8[:]) -> const u8[:] {
+    var s: u8[>..] = [];
+    s.append(fixture);
+    s.push('/');
+    s.append(name);
+    let out = scratch_buf(50);
+    for k in s.len { out[k] = s[k]; }
+    return out[..s.len];
+}
+
+fn decoy_dir() -> const u8[:] { return fixture_path("other"); }
+
+coro fn run_line(cmd: aukio::Command, id: i64) -> i64 yield aukio::Waits resume aukio::Event {
+    aukio::set_stdout(cmd, aukio::Stdio.Pipe);
+    var c = cmd;
+    let s = aukio::spawn_process(c);
+    if s.err != aukio::Err.Ok { return -1; }
+    var child = s.child;
+    let r = aukio::read_line(child.stdout, line_buf(id));
+    aukio::wait_child(child);
+    aukio::release_child(child);
+    return r.n;
+}
+
+// A relative program path, and a relative PATH entry, run the program the parent found, not one of the same relative
+// name under the child's directory.
+coro fn relative_programs() yield aukio::Waits resume aukio::Event {
+    var path: u8[1024] = [0; 1024];
+    let f = aukio::find_program(fixture_path("tool.sh"), path);
+    let absolute = if system() == "windows" { f.n > 2 && path[1] == ':' } else { f.n > 0 && path[0] == '/' };
+    print("find_program gives an absolute path: ", f.err, " ", absolute);
+    if system() == "windows" {
+        // Windows takes the program from the parent's directory in CreateProcessW; shell scripts do not run there.
+        print("a relative program with another working directory runs: real");
+        print("a relative PATH entry with another working directory runs: real");
+        return;
+    }
+    let a = aukio::command(fixture_path("tool.sh"));
+    aukio::current_dir(a, decoy_dir());
+    let n1 = run_line(a, 40);
+    print("a relative program with another working directory runs: ", line_buf(40)[..max(n1, 0)]);
+    let b = aukio::command("tool.sh");
+    aukio::set_env(b, "PATH", fixture);
+    aukio::current_dir(b, decoy_dir());
+    let n2 = run_line(b, 41);
+    print("a relative PATH entry with another working directory runs: ", line_buf(41)[..max(n2, 0)]);
+}
+
+// The child sees no descriptor but its own: not the one the harness left open without close-on-exec in this program,
+// not Aukio's, and with an extra pipe exactly that one.
+coro fn descriptors() yield aukio::Waits resume aukio::Event {
+    let n = run_line(child_cmd("fds"), 42);
+    print("descriptors the child has beyond the standard three: ", line_buf(42)[..max(n, 0)]);
+    let cmd = child_cmd("fds");
+    let x = aukio::extra_pipe(cmd, 5, aukio::Flow.FromChild);
+    let m = run_line(cmd, 43);
+    print("with an extra pipe on 5: ", x.err, " ", line_buf(43)[..max(m, 0)]);
+}
+
+var stress_results: i64 = 0;
+
+var reader_started: bool = false;
+
+coro fn stress_reader(p: aukio::Pipe) yield aukio::Waits resume aukio::Event {
+    // Set in the same resume that starts the read, so once it is true the reader waits on the pipe.
+    reader_started = true;
+    let r = aukio::read_pipe(p, line_buf(44));
+    if r.err == aukio::Err.Closed { stress_results += 1; }
+}
+
+// Closing a pipe while a task waits to read it, again and again while other pipes complete operations: the reader gets
+// `Err.Closed`, and nothing the system still owns is freed (Windows).
+coro fn close_under_reads() yield aukio::Waits resume aukio::Event {
+    let ecmd = child_cmd("echo");
+    aukio::set_stdin(ecmd, aukio::Stdio.Pipe);
+    aukio::set_stdout(ecmd, aukio::Stdio.Pipe);
+    var echo = start(ecmd);
+    for round in 10 {
+        let scmd = child_cmd("sleep");
+        aukio::set_stdout(scmd, aukio::Stdio.Pipe);
+        var quiet = start(scmd);
+        ready(quiet);
+        reader_started = false;
+        let h = aukio::spawn(tasks, stress_reader { quiet.stdout });
+        while !reader_started { aukio::yield_now(); }
+        for k in 20 {
+            aukio::write_pipe_all(echo.stdin, "ping\n");
+            aukio::read_line(echo.stdout, line_buf(45));
+        }
+        aukio::close_pipe(quiet.stdout);
+        aukio::join(tasks, h);
+        aukio::detach(tasks, h);
+        aukio::kill_child(quiet);
+        aukio::wait_child(quiet);
+        aukio::release_child(quiet);
+    }
+    print("readers woken with Err.Closed when their pipe was closed: ", stress_results, " of 10");
+    aukio::close_pipe(echo.stdin);
+    aukio::wait_child(echo);
+    aukio::release_child(echo);
+}
+
+// A batch file is refused also when its name ends in dots or spaces, which Windows drops.
+fn batch_names() {
+    var all = true;
+    for k in 3 {
+        let name = if k == 0 { fixture_path("x.bat") } else if k == 1 { fixture_path("x.bat.") } else { fixture_path("x.bat .") };
+        var cmd = aukio::command(name);
+        let e = aukio::spawn_process(cmd).err;
+        let want = if system() == "windows" { aukio::Err.Unsupported } else { aukio::Err.NotFound };
+        if e != want { all = false; }
+    }
+    print("batch files are refused, trailing dots and spaces too: ", all);
+}
+
+fn bad_directory() {
+    var cmd = aukio::command(python);
+    aukio::current_dir(cmd, "aukio-no-such-directory");
+    print("a working directory that does not exist: ", aukio::spawn_process(cmd).err);
+}
+
+var released_pid: i64 = 0;
+
+// Releasing running children never waits for them, and the runtime reaps them afterwards.
+coro fn release_running() yield aukio::Waits resume aukio::Event {
+    var kids: aukio::Child[..20] = [];
+    for k in 20 {
+        let cmd = child_cmd("sleep");
+        aukio::set_stdout(cmd, aukio::Stdio.Pipe);
+        kids.push(start(cmd));
+    }
+    for k in 20 { ready(kids[k]); }
+    released_pid = aukio::child_id(kids[0]);
+    let t0 = aukio::now();
+    for k in 20 { aukio::release_child(kids[k]); }
+    let took = aukio::now() - t0;
+    print("released 20 running children without waiting: ", took < 20000000);
+    aukio::sleep(300);
+    let gone = check_gone(released_pid);
+    print("and they were reaped: ", gone);
+}
+
+fn sigpipe_ignored_at_start() -> bool {
+    var want: u8[>..] = [];
+    return env("AUKIO_TEST_SIGPIPE", want) && want.len == 3 && want[0] == 'i';
+}
+
+// Linux: the child starts with SIGPIPE as the program started with it (the harness says how), not as Aukio holds it.
+coro fn sigpipe_disposition() yield aukio::Waits resume aukio::Event {
+    if system() != "linux" {
+        print("the child gets SIGPIPE as the program started with it: true");
+        return;
+    }
+    let ignored = sigpipe_ignored_at_start();
+    let cmd = aukio::command("/bin/sh");
+    aukio::arg(cmd, "-c");
+    aukio::arg(cmd, "grep SigIgn /proc/self/status");
+    let n = run_line(cmd, 46);
+    // "SigIgn:\t" then 16 hexadecimal digits; SIGPIPE (13) is bit 12, in the fourth digit from the right.
+    let digit = line_buf(46)[n - 4];
+    let v = if digit >= 'a' { digit - 'a' + 10 } else { digit - '0' };
+    print("the child gets SIGPIPE as the program started with it: ", (v & 1 != 0) == ignored);
+}
+
+// Windows: the environment block is sorted by name, ignoring case, with a change appended by the command.
+coro fn environment_order() yield aukio::Waits resume aukio::Event {
+    if system() != "windows" {
+        print("the environment block is sorted: sorted");
+        return;
+    }
+    let cmd = child_cmd("envorder");
+    aukio::set_env(cmd, "AAA_AUKIO_FIRST", "1");
+    let n = run_line(cmd, 47);
+    print("the environment block is sorted: ", line_buf(47)[..max(n, 0)]);
+}
+
 coro fn run_all() yield aukio::Waits resume aukio::Event {
     let t = aukio::spawn(tasks, ticker {});
     echo_round_trip();
@@ -466,6 +647,14 @@ coro fn run_all() yield aukio::Waits resume aukio::Event {
     extra_pipes_by_descriptor();
     environment();
     terminal_safety();
+    relative_programs();
+    descriptors();
+    close_under_reads();
+    batch_names();
+    bad_directory();
+    release_running();
+    sigpipe_disposition();
+    environment_order();
     aukio::cancel(tasks, t, 0);
     aukio::join(tasks, t);
     aukio::detach(tasks, t);
@@ -485,14 +674,16 @@ root struct Tasks {
     many_children: aukio::Cell<one_of_many>[>..]                  = [],
     supervisors:   aukio::Cell<supervisor_that_is_cancelled>[>..] = [],
     left:          aukio::Cell<left_running>[>..]                 = [],
+    readers:       aukio::Cell<stress_reader>[>..]                = [],
 }
 var tasks: Tasks = Tasks { .. };
 
 fn main() {
     let values = args();
-    assert(values.len == 3);
+    assert(values.len == 4);
     python.append(values[1]);
     script.append(values[2]);
+    fixture.append(values[3]);
     aukio::spawn_detached(tasks, run_all {});
     aukio::run(tasks);
     print("held after the run: ", aukio_testing::held());

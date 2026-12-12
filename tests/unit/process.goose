@@ -1,6 +1,6 @@
 // Child processes under the simulation backend: scripted children on the virtual clock, through the same API as real
 // ones. Output at given times, recorded input, exits, terminate and kill, extra pipes, messages split across reads,
-// a read that times out mid-message and loses nothing, and no leaks.
+// a read that times out mid-message and loses nothing, a child blocked on a full pipe, and no leaks.
 import aukio from "../..";
 import platform.aukio;
 
@@ -112,6 +112,35 @@ coro fn messages() yield aukio::Waits resume aukio::Event {
     aukio::release_child(child);
 }
 
+var big: u8[65536] = [0; 65536];
+
+// A scripted child blocked writing to a full pipe reads no input and cannot exit, as a real one: a parent that writes
+// everything before it reads waits forever (here, until its deadline), and the child exits only once its output is read.
+coro fn backpressure() yield aukio::Waits resume aukio::Event {
+    let s = aukio_testing::script("filter");
+    for k in 4 { aukio_testing::script_output(s, 5, 1, big[..16384]); }
+    aukio_testing::script_exit(s, 10, 3);
+    var c = aukio::command("filter");
+    aukio::set_stdin(c, aukio::Stdio.Pipe);
+    aukio::set_stdout(c, aukio::Stdio.Pipe);
+    var child = aukio::spawn_process(c).child;
+    let start = aukio::now();
+    // By 20 ms the child has filled its output pipe and is blocked on it.
+    aukio::sleep(20);
+    let t = aukio::timeout(100, aukio::write_pipe_all { child.stdin, big });
+    print("writing everything before reading: finished ", t.finished, " after ", (aukio::now() - start) / 1000000, " ms");
+    print("still running though its exit was due: ", aukio::try_wait(child).err);
+    var total = 0;
+    loop {
+        let r = aukio::read_pipe(child.stdout, buf);
+        if r.err != aukio::Err.Ok || r.n == 0 { break; }
+        total += r.n;
+    }
+    let e = aukio::wait_child(child);
+    print("read ", total, " bytes, then it exited: ", e.err, " ", e.code);
+    aukio::release_child(child);
+}
+
 fn missing() {
     var path: u8[64] = [0; 64];
     let f = aukio::find_program("engine", path);
@@ -129,9 +158,10 @@ fn missing() {
 }
 
 root struct Tasks {
-    sup:  aukio::Cell<supervise>[>..] = [],
-    stop: aukio::Cell<stopping>[>..]  = [],
-    msg:  aukio::Cell<messages>[>..]  = [],
+    sup:  aukio::Cell<supervise>[>..]    = [],
+    stop: aukio::Cell<stopping>[>..]     = [],
+    msg:  aukio::Cell<messages>[>..]     = [],
+    back: aukio::Cell<backpressure>[>..] = [],
 }
 var tasks: Tasks = Tasks { .. };
 
@@ -146,6 +176,8 @@ fn main() {
         aukio::spawn_detached(tasks, stopping {});
         aukio::run(tasks);
         aukio::spawn_detached(tasks, messages {});
+        aukio::run(tasks);
+        aukio::spawn_detached(tasks, backpressure {});
         aukio::run(tasks);
         aukio_testing::check_invariants();
         print("held: ", aukio_testing::held());

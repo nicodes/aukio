@@ -21,26 +21,38 @@ import src.proc.process;
 struct detail_SimEnd { fd: i32 = 0, handle: u64 = 0, input: bool = false, off: i64 = -1, cap: i64 = 0, len: i64 = 0, closed: bool = false }
 
 struct detail_Script {
-    name_off:    i64                 = -1,
-    name_cap:    i64                 = 0,
-    name_len:    i64                 = 0,
-    started:     bool                = false,
-    ended:       bool                = false,
-    record:      i64                 = -1,
-    ignore_term: bool                = false,
-    eof_exit:    bool                = false,
-    eof_code:    i32                 = 0,
-    exit_ms:     i64                 = -1,
-    exit_code:   i32                 = 0,
-    exit_timer:  i32                 = -1,
-    args_off:    i64                 = -1,
-    args_cap:    i64                 = 0,
-    args_len:    i64                 = 0,
-    ends:        detail_SimEnd[..11] = [],
+    name_off:    i64  = -1,
+    name_cap:    i64  = 0,
+    name_len:    i64  = 0,
+    started:     bool = false,
+    ended:       bool = false,
+    record:      i64  = -1,
+    ignore_term: bool = false,
+    eof_exit:    bool = false,
+    eof_code:    i32  = 0,
+    exit_ms:     i64  = -1,
+    exit_code:   i32  = 0,
+    exit_timer:  i32  = -1,
+    args_off:    i64  = -1,
+    args_cap:    i64  = 0,
+    args_len:    i64  = 0,
+    // Outputs waiting for room in a full pipe: a blocked writer reads no input and cannot exit.
+    blocked:    i64                 = 0,
+    exit_waits: bool                = false,
+    ends:       detail_SimEnd[..11] = [],
 }
 
 // One piece of scripted output: `len` bytes at `off` in the arena, for descriptor `fd`, `at_ms` after the start.
-struct detail_SimOut { script: i32 = -1, at_ms: i64 = 0, fd: i32 = 1, off: i64 = -1, cap: i64 = 0, len: i64 = 0, timer: i32 = -1 }
+struct detail_SimOut {
+    script:  i32  = -1,
+    at_ms:   i64  = 0,
+    fd:      i32  = 1,
+    off:     i64  = -1,
+    cap:     i64  = 0,
+    len:     i64  = 0,
+    timer:   i32  = -1,
+    blocked: bool = false,
+}
 
 var detail_scripts:  detail_Script[>..] = [];
 var detail_sim_outs: detail_SimOut[>..] = [];
@@ -86,7 +98,7 @@ fn detail_sim_script_new(program: const u8[:]) -> i64 {
 }
 
 fn detail_sim_out_add(s: i64, at_ms: i64, fd: i32, data: const u8[:]) {
-    var o = detail_SimOut { s as i32, at_ms, fd, -1, 0, data.len, -1 };
+    var o = detail_SimOut { s as i32, at_ms, fd, -1, 0, data.len, -1, false };
     if data.len > 0 {
         o.cap = detail_arena_cap(data.len);
         o.off = detail_arena_alloc(o.cap);
@@ -193,31 +205,61 @@ fn detail_sim_child_timer(token: u64) {
     if s >= detail_scripts.len || detail_scripts[s].ended { return; }
     if ev == detail_SIM_EXIT_EVENT {
         detail_scripts[s].exit_timer = -1;
+        if detail_scripts[s].blocked > 0 {
+            // A process blocked writing to a full pipe cannot exit: it exits once its output is read.
+            detail_scripts[s].exit_waits = true;
+            return;
+        }
         detail_sim_exit(s, detail_scripts[s].exit_code, 0);
         return;
     }
     let o = ev as i64;
     detail_sim_outs[o].timer = -1;
     let k = detail_sim_end(s, detail_sim_outs[o].fd);
-    if k < 0 { return; }
-    let handle = detail_scripts[s].ends[k].handle;
-    if !detail_source_live(handle) { return; }
-    let out = detail_sim_outs[o];
-    if out.len == 0 { return; }
-    let r = detail_pipe_try_write(handle, detail_arena[out.off..out.off + out.len]);
-    if r.err == Err.Ok || r.err == Err.Again {
-        if r.n < out.len {
+    var done = true;
+    if k >= 0 && detail_source_live(detail_scripts[s].ends[k].handle) && detail_sim_outs[o].len > 0 {
+        let handle = detail_scripts[s].ends[k].handle;
+        let out = detail_sim_outs[o];
+        let r = detail_pipe_try_write(handle, detail_arena[out.off..out.off + out.len]);
+        if (r.err == Err.Ok || r.err == Err.Again) && r.n < out.len {
             // The parent has not read enough yet: the rest follows a millisecond later, as a blocked writer would.
             detail_sim_outs[o].off += r.n;
             detail_sim_outs[o].len -= r.n;
             detail_sim_outs[o].timer = detail_timer_add(detail_now_ns + 1000000, token, detail_TIMER_SIM_CHILD);
+            done = false;
         }
+    }
+    if !done && !detail_sim_outs[o].blocked {
+        detail_sim_outs[o].blocked = true;
+        detail_scripts[s].blocked += 1;
+    }
+    if done && detail_sim_outs[o].blocked {
+        detail_sim_outs[o].blocked = false;
+        detail_scripts[s].blocked -= 1;
+        if detail_scripts[s].blocked == 0 { detail_sim_unblocked(s); }
     }
 }
 
-// Records what the parent wrote to an input end of script `s`: the end's inbox is drained into its record at once.
+// Script `s` is no longer blocked on output: it reads the input that waited for it, and exits if its exit came due.
+fn detail_sim_unblocked(s: i64) {
+    for j in detail_scripts[s].ends.len {
+        let e = detail_scripts[s].ends[j];
+        if e.input && detail_source_live(e.handle) { detail_sim_child_drain(s, e.handle); }
+    }
+    if detail_scripts[s].exit_waits {
+        detail_scripts[s].exit_waits = false;
+        let sc .= detail_scripts[s];
+        if sc.exit_timer >= 0 { detail_timer_remove(sc.exit_timer); }
+        sc.exit_timer = detail_timer_add(detail_now_ns, ((s as u64) << 32) | detail_SIM_EXIT_EVENT, detail_TIMER_SIM_CHILD);
+    }
+}
+
+// Records what the parent wrote to an input end of script `s`: the end's inbox is drained into its record at once,
+// unless the script is blocked writing output, as a real child that waits for its reader reads no input meanwhile;
+// then the bytes stay in the bounded pipe and the parent's writes wait when it is full.
 fn detail_sim_child_drain(s: i64, handle: u64) {
     if s >= detail_scripts.len { return; }
+    if detail_scripts[s].blocked > 0 && !detail_scripts[s].ended { return; }
     var k: i64 = -1;
     for j in detail_scripts[s].ends.len { if detail_scripts[s].ends[j].handle == handle { k = j; } }
     if k < 0 { return; }
@@ -255,7 +297,8 @@ fn detail_sim_child_eof(s: i64, handle: u64) {
     }
 }
 
-// Ends script `s`: its pending output is dropped, its ends of the pipes close (the parent reads the end of each
+// Ends script `s` (a natural exit waits for blocked output to be read first; a signal does not): its pending output is
+// dropped, its ends of the pipes close (the parent reads the end of each
 // stream), and the parent's record learns the exit.
 fn detail_sim_exit(s: i64, code: i32, signal: i32) {
     if detail_scripts[s].ended { return; }

@@ -15,7 +15,17 @@ import src.proc.command;
 // kinds share the read-ahead buffers that `aukio::read_until` and `aukio::read_line` keep for bytes past a delimiter.
 
 // A pipe end's read-ahead: an arena chunk at `off` holding `cap` bytes, of which `len` from `head` are unread.
-struct detail_ReadAhead { off: i64 = -1, cap: i64 = 0, head: i64 = 0, len: i64 = 0 }
+// `scanned` bytes from `head` are known not to hold `delim`, so a long message is searched once, not on every
+// arrival. `oversized` is set while the parts of a message longer than the caller's buffer are being handed out.
+struct detail_ReadAhead {
+    off:       i64  = -1,
+    cap:       i64  = 0,
+    head:      i64  = 0,
+    len:       i64  = 0,
+    scanned:   i64  = 0,
+    delim:     i32  = -1,
+    oversized: bool = false,
+}
 // Indexed by source index; grown on first use.
 var detail_ras: detail_ReadAhead[>..] = [];
 // Pipe ends that are open, for `aukio_testing::held` and for closing them at shutdown.
@@ -39,6 +49,8 @@ fn detail_ra_free(i: i64) {
     ra.cap = 0;
     ra.head = 0;
     ra.len = 0;
+    ra.scanned = 0;
+    ra.oversized = false;
 }
 
 // Opens an operating-system pipe for a child: the parent's end becomes a source (nonblocking, registered with the
@@ -141,6 +153,7 @@ fn detail_ra_take(i: i64, out: u8[:], n: i64) {
     if n > 0 { copy_bytes(out, detail_arena[ra.off + ra.head..ra.off + ra.head + n]); }
     ra.head += n;
     ra.len -= n;
+    ra.scanned = max(0, ra.scanned - n);
     if ra.len == 0 { ra.head = 0; }
 }
 
@@ -156,24 +169,36 @@ fn detail_pipe_try_read_any(handle: u64, out: u8[:]) -> Io {
 }
 
 // One attempt at a delimited message for `aukio::read_until`: `Err.Again` when more bytes must arrive first. The bytes
-// of an unfinished message stay in the read-ahead, so a call that is cancelled or timed out loses nothing.
+// of an unfinished message stay in the read-ahead, so a call that is cancelled or timed out loses nothing. A message
+// longer than `out` comes back in parts, each with `Err.Invalid`: `delimited` false while more of it follows, true on
+// its last part. Only a result with `Err.Ok` and `delimited` true is a whole message.
 fn detail_pipe_try_until(handle: u64, delim: u8, out: u8[:]) -> Line {
     let i = detail_ra_of(detail_source_check(handle));
+    if detail_ras[i].delim != delim {
+        detail_ras[i].delim = delim;
+        detail_ras[i].scanned = 0;
+    }
     loop {
         {
             let ra .= detail_ras[i];
             if ra.len > 0 {
                 let at = ra.off + ra.head;
-                let k = find_byte(detail_arena[at..at + ra.len], 0, delim);
+                // Only the bytes that arrived since the last look are searched.
+                var k = find_byte(detail_arena[at + ra.scanned..at + ra.len], 0, delim);
+                if k >= 0 { k += ra.scanned; } else { ra.scanned = ra.len; }
                 if k >= 0 && k <= out.len {
+                    let part = ra.oversized;
                     detail_ra_take(i, out, k);
                     detail_ras[i].head += 1;
                     detail_ras[i].len -= 1;
+                    detail_ras[i].scanned = 0;
+                    detail_ras[i].oversized = false;
                     if detail_ras[i].len == 0 { detail_ras[i].head = 0; }
-                    return Line { Err.Ok, k, true };
+                    return Line { if part { Err.Invalid } else { Err.Ok }, k, true };
                 }
                 if k > out.len || ra.len > out.len {
-                    // Longer than `out`: hand over its first part; the rest stays for the next call.
+                    // Longer than `out`: hand over its next part; the rest stays for the next call.
+                    ra.oversized = true;
                     detail_ra_take(i, out, out.len);
                     return Line { Err.Invalid, out.len, false };
                 }
@@ -206,10 +231,13 @@ fn detail_pipe_try_until(handle: u64, delim: u8, out: u8[:]) -> Line {
         let r = detail_pipe_raw_read(handle, detail_arena[from..ra.off + ra.cap]);
         if r.err != Err.Ok { return Line { r.err, 0, false }; }
         if r.n == 0 {
-            // The end of the stream: the last bytes, without a delimiter, then 0.
+            // The end of the stream: the last bytes, without a delimiter, then 0. The last part of an oversized
+            // message is still reported as one.
             let n = detail_ras[i].len;
+            let part = detail_ras[i].oversized && n > 0;
             detail_ra_take(i, out, n);
-            return Line { Err.Ok, n, false };
+            detail_ras[i].oversized = false;
+            return Line { if part { Err.Invalid } else { Err.Ok }, n, false };
         }
         detail_ras[i].len += r.n;
     }
@@ -232,8 +260,9 @@ fn detail_pipe_close_any(handle: u64) {
 }
 
 // Closes the parent's end of a pipe. Closing a child's stdin (or a pipe to the child) is how the child learns that no
-// more input comes: it reads the end of the stream. Closing a pipe from the child makes its next write fail. Tasks
-// waiting on the pipe are woken, and later use of the handle or a copy of it stops the program. Never waits. On Windows
+// more input comes: it reads the end of the stream. Closing a pipe from the child makes its next write fail. A task
+// waiting on the pipe at that moment wakes with `Err.Closed`; starting a call with the closed handle or a copy of it
+// later stops the program. Never waits. On Windows
 // bytes already accepted by `aukio::write_pipe` are still delivered before the pipe closes.
 fn close_pipe(p: Pipe&) {
     detail_pipe_index(p);

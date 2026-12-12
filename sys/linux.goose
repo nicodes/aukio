@@ -62,20 +62,29 @@ extern "aukio_libc" {
     fn dup2(from: i32, to: i32) -> i32;
     fn open_at(path: u64, flags: i32) -> i32 = "open";
     fn chdir_at(path: u64) -> i32 = "chdir";
-    fn execv_at(path: u64, argv: u64) -> i32 = "execv";
-    fn setenv_at(name: u64, value: u64, overwrite: i32) -> i32 = "setenv";
-    fn unsetenv_at(name: u64) -> i32 = "unsetenv";
-    fn clearenv() -> i32;
+    fn execve_at(path: u64, argv: u64, envp: u64) -> i32 = "execve";
     fn _exit(code: i32);
     fn malloc(n: u64) -> u64;
     fn free(p: u64);
     fn poke(dst: u64, src: const u8&, n: u64) -> u64 = "memcpy";
     fn poke_u64(dst: u64, src: u64&, n: u64) -> u64 = "memcpy";
+    fn peek_u64(dst: u64&, src: u64, n: u64) -> u64 = "memcpy";
+    fn peek_bytes(dst: u8&, src: u64, n: u64) -> u64 = "memcpy";
+    fn strlen(p: u64) -> u64;
     fn syscall3(nr: i64, a: i64, b: i64, c: i64) -> i64 = "syscall";
     fn waitid(idtype: i32, id: i32, info: u8[128]&, options: i32) -> i32;
     fn waitpid(pid: i32, status: i32&, options: i32) -> i32;
     fn kill(pid: i32, sig: i32) -> i32;
+    fn getcwd(buf: u8[4096]&, n: u64) -> u64;
+    fn sigaction(sig: i32, act: u8[152]&, old: u64) -> i32;
+    fn sigaction_get(sig: i32, act: u64, old: u8[152]&) -> i32 = "sigaction";
+    fn getrlimit(resource: i32, limit: u64[2]&) -> i32;
     fn access(path: const u8&, mode: i32) -> i32;
+}
+// `dlsym` finds the address of the C library's `environ`, which a child's environment starts from. It is in libc from
+// glibc 2.34 and in libdl before; libdl.so.2 exists in both and resolves it either way.
+extern "aukio_dl" {
+    fn dlsym(handle: u64, name: const u8&) -> u64;
 }
 
 let EPOLLIN:      u32 = 1;
@@ -152,7 +161,20 @@ fn init() {
     timer_fd = timerfd_create(1, 526336);
     aukio::detail_require(timer_fd >= 0, "aukio: timerfd_create failed");
     ctl(1, timer_fd, EPOLLIN, 0);
-    signal(13, 1);
+    // SIGPIPE as the program started with it is what children get back.
+    original_sigpipe = signal(13, 1);
+    // A child's exit status needs SIGCHLD at its default: an inherited "ignore" (or SA_NOCLDWAIT) makes the kernel reap
+    // children at once and lose their status.
+    sigaction_get(17, 0, act_buf);
+    var handler: u64 = 0;
+    for k in 8 { handler = handler | ((act_buf[k] as u64) << (8 * k)); }
+    let flags_lo: i64 = act_buf[136];
+    let flags_hi: i64 = act_buf[137];
+    let flags = flags_lo | (flags_hi << 8);
+    if handler == 1 || flags & 2 != 0 {
+        for k in 152 { act_buf[k] = 0; }
+        sigaction(17, act_buf, 0);
+    }
     sigprocmask_get(0, 0, mask_buf);
     original = get64mask(mask_buf);
 }
@@ -267,14 +289,17 @@ fn arm_timer(until: i64) {
 // Waits until the clock reads `until` (an absolute reading of `clock_ns`; any reading in the past polls without
 // waiting; NO_DEADLINE waits for ever) or until a descriptor or signal reports something, and reports what it found.
 fn wait(until: i64) {
-    if polled == 0 {
+    if orphans > 0 { reap_orphans(); }
+    if polled == 0 && orphans == 0 {
         wait_os(until);
         return;
     }
-    // Children without a pidfd are checked every 10 milliseconds while a task waits for one.
+    // Children without a pidfd are checked every 10 milliseconds while a task waits for one, and released children
+    // that have not ended yet are reaped as soon as they have.
     let cap = clock_ns() + 10000000;
     wait_os(if until > cap { cap } else { until });
-    poll_children();
+    if polled > 0 { poll_children(); }
+    if orphans > 0 { reap_orphans(); }
 }
 
 fn wait_os(until: i64) {
@@ -560,24 +585,45 @@ fn find(base: const u8&, first: u8, start: const u8&, c: u8, n: i64) -> i64 {
 
 // ---- child processes ----
 //
-// A child is started with fork and execv. Between the two, the child (a copy of this single-threaded program) starts a
-// new session, so it has no controlling terminal and leads its own process group; asks to be killed when the parent
-// dies (`PR_SET_PDEATHSIG`); puts its pipes and the null device on the descriptors asked for; marks every other
-// descriptor close-on-exec (`close_range`, Linux 5.11, where it exists); restores the signal mask and SIGPIPE the
-// program started with; changes directory and environment; and execs. A close-on-exec pipe carries an exec failure's
-// errno back. Strings and pointer arrays for the child are built in C memory (`malloc`), never in Goose memory,
-// which has no address to put in an array (draft 86).
-// The exit is watched through a pidfd (`pidfd_open`, Linux 5.3) in epoll; without one, a waiting task's child is
-// checked every 10 milliseconds.
+// A child is started with fork and execve. Everything it needs is made before the fork: the absolute path, argv, the
+// complete environment, the directory, the signal disposition and the scratch memory, all in C memory (`malloc`),
+// never in Goose memory, which has no address to put in an array (draft 86). Between fork and exec the child (a
+// copy of this single-threaded program) makes only async-signal-safe calls and allocates nothing: it starts a new
+// session, so it has no controlling terminal and leads its own process group; asks to be killed when the parent dies
+// (`PR_SET_PDEATHSIG`); puts its pipes and the null device on the descriptors asked for; marks every other descriptor
+// close-on-exec (`close_range`, Linux 5.11, or else by listing /proc/self/fd with the raw getdents64 system call, or
+// else descriptor by descriptor up to the descriptor limit); restores the signal mask and the SIGPIPE disposition the
+// program started with; changes directory; and execs. A close-on-exec pipe carries an exec failure's errno back.
+// The exit is watched through a pidfd (`pidfd_open`, Linux 5.3) in epoll while a task waits for it; without pidfds
+// a waiting task's child is checked every 10 milliseconds.
 
 // Pathnames the runtime gives programs use `/` only.
 let WINDOWS_PATHS: bool = false;
 
-struct ChildRec { pid: i32 = 0, pidfd: i32 = -1, used: bool = false, orphan: bool = false, polled: bool = false, handle: u64 = 0 }
+// `reaped`: its status was collected; `lost`: someone else reaped it (SIGCHLD ignored after the runtime started), so
+// its process id may belong to another process now and is never signalled again.
+struct ChildRec {
+    pid:    i32  = 0,
+    pidfd:  i32  = -1,
+    used:   bool = false,
+    orphan: bool = false,
+    polled: bool = false,
+    reaped: bool = false,
+    lost:   bool = false,
+    armed:  bool = false,
+    handle: u64  = 0,
+}
 var children: ChildRec[>..] = [];
 // Children whose exit is checked by polling, because there is no pidfd.
-var polled:  i64     = 0;
+var polled: i64 = 0;
+// Released children that have not been reaped yet.
+var orphans: i64     = 0;
 var info128: u8[128] = [0; 128];
+// The SIGPIPE disposition the program started with, and a `struct sigaction` (glibc layout, 152 bytes).
+var original_sigpipe: u64     = 0;
+var act_buf:          u8[152] = [0; 152];
+// A descriptor-listing buffer in C memory, made before a fork for the child's use.
+let DIRENT_BUF: i64 = 4096;
 
 // Opens a pipe for a child: the parent's end nonblocking, both ends close-on-exec. Zero, or the failure.
 fn pipe_open(parent_reads: bool, parent_end: i64&, child_end: i64&) -> i64 {
@@ -637,6 +683,23 @@ fn pipe_close(fd: i64) { close(fd as i32); }
 // Closes the parent's copy of a child's end.
 fn child_end_close(fd: i64) { if fd >= 0 { close(fd as i32); } }
 
+// Writes the absolute form of `path` into `out`: `path` itself when it starts with `/`, else it after the current
+// directory. False when the current directory cannot be read.
+fn absolute(path: const u8[:], out: u8[>..]&) -> bool {
+    if path.len > 0 && path[0] == '/' {
+        out.append(path);
+        return true;
+    }
+    var buf: u8[4096] = [0; 4096];
+    if getcwd(buf, 4096) == 0 { return false; }
+    var n = 0;
+    while n < 4096 && buf[n] != 0 { n += 1; }
+    out.append(buf[..n]);
+    if n == 0 || buf[n - 1] != '/' { out.push('/'); }
+    out.append(path);
+    return true;
+}
+
 // Whether `path` (NUL-free) names a regular file this process may execute.
 fn is_program(path: const u8[:]) -> bool {
     if !file_exists(path) { return false; }
@@ -661,10 +724,172 @@ fn put_ptr(array: u64, index: i64, value: u64) {
     poke_u64(array + ((index * 8) as u64), v, 8);
 }
 
-// What the child does between fork and exec; it never returns. `maps` are the descriptors to set up and `max_fd` the
-// highest descriptor any of them names.
-fn child_side(maps: const aukio::detail_Map[:], err_fd: i32, parent: i32, path: u64, argv: u64, env_names: const u64[:],
-              env_values: const u64[:], env_tags: const u8[:], dir: u64, null_path: u64) {
+fn get_ptr(array: u64, index: i64) -> u64 {
+    var v: u64 = 0;
+    peek_u64(v, array + ((index * 8) as u64), 8);
+    return v;
+}
+
+// Whether the C string `entry` ("NAME=value") is for `name`.
+fn entry_is(entry: u64, name: const u8[:]) -> bool {
+    let n = strlen(entry) as i64;
+    if n <= name.len { return false; }
+    var head: u8[>..] = [];
+    for k in name.len + 1 { head.push(0); }
+    peek_bytes(head[0], entry, (name.len + 1) as u64);
+    if head[name.len] != '=' { return false; }
+    for k in name.len { if head[k] != name[k] { return false; } }
+    return true;
+}
+
+// The C library's `environ`: the address of the current environment's pointer array.
+fn current_environ() -> u64 {
+    let slot = dlsym(0, "environ\0"[0]);
+    aukio::detail_require(slot != 0, "aukio: the C library's environ was not found");
+    var v: u64 = 0;
+    peek_u64(v, slot, 8);
+    return v;
+}
+
+// Starts a child running the program at `path` (an absolute path, NUL-terminated) with the command's arguments,
+// environment changes and directory, its descriptors set up from `maps`. Fills in the backend's child index and the
+// process id. Zero, or the failure: `EINVAL` when the directory could not be entered, else the exec failure's errno.
+fn spawn(bytes: const u8[:], path: const u8[:], maps: const aukio::detail_Map[:], sys: i64&, pid: i64&) -> i64 {
+    var owned: u64[>..] = [];
+    var argc = 0;
+    var envs = false;
+    var at = 0;
+    var tag: u8 = 0;
+    var from = 0;
+    var to = 0;
+    loop {
+        at = aukio::detail_cmd_next(bytes, at, tag, from, to);
+        if at < 0 { break; }
+        if tag == aukio::detail_TAG_PROGRAM || tag == aukio::detail_TAG_ARG { argc += 1; }
+        if tag == aukio::detail_TAG_SET || tag == aukio::detail_TAG_REMOVE || tag == aukio::detail_TAG_CLEAR { envs = true; }
+    }
+    let argv = malloc(((argc + 1) * 8) as u64);
+    aukio::detail_require(argv != 0, "aukio: out of memory starting a child");
+    owned.push(argv);
+    // The complete environment is built here, never by setenv in the child: those calls allocate and take a lock.
+    let environ = current_environ();
+    var env_list: u64[>..] = [];
+    if envs {
+        var k = 0;
+        loop {
+            let e = get_ptr(environ, k);
+            if e == 0 { break; }
+            env_list.push(e);
+            k += 1;
+        }
+    }
+    var dir: u64 = 0;
+    var n = 0;
+    var name_from = 0;
+    var name_to = 0;
+    at = 0;
+    loop {
+        at = aukio::detail_cmd_next(bytes, at, tag, from, to);
+        if at < 0 { break; }
+        if tag == aukio::detail_TAG_PROGRAM || tag == aukio::detail_TAG_ARG {
+            let s = c_string(bytes[from..to]);
+            owned.push(s);
+            put_ptr(argv, n, s);
+            n += 1;
+        } else if tag == aukio::detail_TAG_CLEAR {
+            // Entries dropped from the list become 0 and are skipped below.
+            for j in env_list.len { env_list[j] = 0; }
+        } else if tag == aukio::detail_TAG_SET || tag == aukio::detail_TAG_REMOVE {
+            for j in env_list.len { if env_list[j] != 0 && entry_is(env_list[j], bytes[from..to]) { env_list[j] = 0; } }
+            name_from = from;
+            name_to = to;
+        } else if tag == aukio::detail_TAG_VALUE {
+            var entry: u8[>..] = [];
+            entry.append(bytes[name_from..name_to]);
+            entry.push('=');
+            entry.append(bytes[from..to]);
+            let s = c_string(entry);
+            owned.push(s);
+            env_list.push(s);
+        } else if tag == aukio::detail_TAG_DIR {
+            dir = c_string(bytes[from..to]);
+            owned.push(dir);
+        }
+    }
+    put_ptr(argv, n, 0);
+    var envp = environ;
+    if envs {
+        envp = malloc(((env_list.len + 1) * 8) as u64);
+        aukio::detail_require(envp != 0, "aukio: out of memory starting a child");
+        owned.push(envp);
+        var m = 0;
+        for e in env_list {
+            if e != 0 {
+                put_ptr(envp, m, e);
+                m += 1;
+            }
+        }
+        put_ptr(envp, m, 0);
+    }
+    let cpath = c_string(path[..path.len - 1]);
+    owned.push(cpath);
+    let null_path = c_string("/dev/null");
+    owned.push(null_path);
+    let proc_path = c_string("/proc/self/fd");
+    owned.push(proc_path);
+    let dirents = malloc((DIRENT_BUF + 64) as u64);
+    aukio::detail_require(dirents != 0, "aukio: out of memory starting a child");
+    owned.push(dirents);
+    // The bound of the last-resort descriptor loop, read now: getrlimit is not async-signal-safe.
+    var lim:   u64[2] = [0, 0];
+    var limit: i64    = 1024;
+    if getrlimit(7, lim) == 0 { limit = if lim[0] > 65536 { 65536 } else { lim[0] as i64 }; }
+    // SIGPIPE for the child: ignored if the program started with it ignored, else the default.
+    for k in 152 { act_buf[k] = 0; }
+    if original_sigpipe == 1 { act_buf[0] = 1; }
+    var fds:    i32[2] = [-1, -1];
+    var result: i64    = 0;
+    if pipe2(fds, 524288) < 0 {
+        result = failure(errno());
+    } else {
+        let parent = getpid();
+        let child = fork();
+        if child == 0 {
+            close(fds[0]);
+            child_side(maps, fds[1], parent, cpath, argv, envp, dir, null_path, proc_path, dirents, limit);
+            _exit(127);
+        }
+        close(fds[1]);
+        if child < 0 {
+            result = failure(errno());
+        } else {
+            // The pipe closes at a successful exec; an errno arrives when the child failed before or at it.
+            var code: i32 = 0;
+            var got:  i64 = 0;
+            loop {
+                got = read_i32(fds[0], code, 4);
+                if got < 0 && errno() == 4 { continue; }
+                break;
+            }
+            if got == 4 {
+                var status: i32 = 0;
+                while waitpid(child, status, 0) < 0 && errno() == 4 {}
+                result = if code & 1048576 != 0 { failure(22) } else { failure(code) };
+            } else {
+                sys = child_add(child);
+                pid = child;
+            }
+        }
+        close(fds[0]);
+    }
+    for q in owned { free(q); }
+    return result;
+}
+
+// What the child does between fork and exec; it never returns. Only async-signal-safe calls, no allocation: the
+// fork copied one thread of a program whose memory and locks are in whatever state they were.
+fn child_side(maps: const aukio::detail_Map[:], err_fd: i32, parent: i32, path: u64, argv: u64, envp: u64, dir: u64,
+              null_path: u64, proc_path: u64, dirents: u64, limit: i64) {
     setsid();
     // Linux sends SIGKILL to the child when the parent dies; if it died before this, stop now.
     prctl(1, 9, 0, 0, 0);
@@ -684,146 +909,101 @@ fn child_side(maps: const aukio::detail_Map[:], err_fd: i32, parent: i32, path: 
         let m = maps[k];
         var src: i32 = -1;
         if m.mode == 1 { src = m.end as i32; }
-        if m.mode == 0 { src = open_at(null_path, 2); }
-        if src >= 0 { moved[k] = fcntl3(src, 0, top + 1); }
-        if src >= 0 && moved[k] < 0 { report(report_fd); }
+        if m.mode == 0 {
+            // Close-on-exec, so this descriptor itself never reaches the program.
+            src = open_at(null_path, 2 | 524288);
+            if src < 0 { report(report_fd, 0); }
+        }
+        if src >= 0 {
+            moved[k] = fcntl3(src, 0, top + 1);
+            if moved[k] < 0 { report(report_fd, 0); }
+            if m.mode == 0 { close(src); }
+        }
     }
     for k in maps.len {
         if moved[k] >= 0 {
-            if dup2(moved[k], maps[k].child_fd) < 0 { report(report_fd); }
+            if dup2(moved[k], maps[k].child_fd) < 0 { report(report_fd, 0); }
         }
     }
     for k in maps.len { if moved[k] >= 0 { close(moved[k]); } }
     // Every other descriptor is closed at exec: mark the gaps between the targets, and everything above them.
-    var from:    i64     = 3;
     var targets: u8[256] = [0; 256];
     for m in maps { if m.child_fd >= 0 && m.child_fd < 256 { targets[m.child_fd as i64] = 1; } }
-    var fd: i64 = 3;
+    var ok = true;
+    var from: i64 = 3;
+    var fd:   i64 = 3;
     while fd < 256 {
         if targets[fd] == 1 {
-            if fd > from { syscall3(436, from, fd - 1, 4); }
+            if fd > from && syscall3(436, from, fd - 1, 4) != 0 { ok = false; }
             from = fd + 1;
         }
         fd += 1;
     }
-    syscall3(436, from, 4294967295, 4);
+    if ok && syscall3(436, from, 4294967295, 4) != 0 { ok = false; }
+    if !ok { cloexec_rest(targets, proc_path, dirents, limit); }
     // The signal mask and SIGPIPE as the program started with them.
-    put64mask(mask_buf, original);
-    sigprocmask(2, mask_buf, info_buf);
-    signal(13, 0);
-    if dir != 0 && chdir_at(dir) < 0 { report(report_fd); }
-    for k in env_tags.len {
-        let tag = env_tags[k];
-        if tag == aukio::detail_TAG_CLEAR { clearenv(); }
-        if tag == aukio::detail_TAG_REMOVE { unsetenv_at(env_names[k]); }
-        if tag == aukio::detail_TAG_SET { setenv_at(env_names[k], env_values[k], 1); }
-    }
-    execv_at(path, argv);
-    report(report_fd);
+    put64mask(child_mask, original);
+    sigprocmask(2, child_mask, child_old);
+    sigaction(13, act_buf, 0);
+    if dir != 0 && chdir_at(dir) < 0 { report(report_fd, 1); }
+    execve_at(path, argv, envp);
+    report(report_fd, 0);
 }
 
-// Sends errno to the parent through the exec-failure pipe and ends the child.
-fn report(err_fd: i32) {
+var child_mask: u8[128] = [0; 128];
+var child_old:  u8[128] = [0; 128];
+
+// Without `close_range` (before Linux 5.11): marks every descriptor but the targets close-on-exec, from the list in
+// /proc/self/fd read with the raw getdents64 system call into memory made before the fork, or, without /proc, one by
+// one up to the descriptor limit.
+fn cloexec_rest(targets: const u8[:], proc_path: u64, dirents: u64, limit: i64) {
+    // O_RDONLY | O_DIRECTORY | O_CLOEXEC.
+    let dfd = open_at(proc_path, 65536 | 524288);
+    if dfd >= 0 {
+        let nr: i64 = if record == 12 { 217 } else { 61 };
+        var head: u8[48] = [0; 48];
+        loop {
+            let n = syscall3(nr, dfd, dirents as i64, DIRENT_BUF);
+            if n <= 0 { break; }
+            var off: i64 = 0;
+            while off < n {
+                // struct linux_dirent64: d_ino, d_off, d_reclen (u16 at 16), d_type, d_name (at 19).
+                peek_bytes(head[0], dirents + (off as u64), 48);
+                let lo: i64 = head[16];
+                let hi: i64 = head[17];
+                let reclen = lo | (hi << 8);
+                if reclen <= 0 { break; }
+                var v:      i64  = 0;
+                var digits: bool = false;
+                var k = 19;
+                while k < 48 && head[k] >= '0' && head[k] <= '9' {
+                    v = v * 10 + (head[k] - '0');
+                    digits = true;
+                    k += 1;
+                }
+                if digits && v >= 3 && v != dfd && !(v < 256 && targets[v] == 1) { fcntl3(v as i32, 2, 1); }
+                off += reclen;
+            }
+        }
+        close(dfd);
+        return;
+    }
+    var fd: i64 = 3;
+    while fd < limit {
+        if !(fd < 256 && targets[fd] == 1) { fcntl3(fd as i32, 2, 1); }
+        fd += 1;
+    }
+}
+
+// Sends errno to the parent through the exec-failure pipe and ends the child. `dir` marks a failed chdir.
+fn report(fd: i32, dir: i32) {
     var e = errno();
-    write_i32(err_fd, e, 4);
+    if dir != 0 { e = e | 1048576; }
+    write_i32(fd, e, 4);
     _exit(127);
 }
 
-// Starts a child running the program at `path` (NUL-terminated) with the command's arguments, environment changes and
-// directory, its descriptors set up from `maps`. Fills in the backend's child index and the process id. Zero, or the
-// failure (an exec failure's errno included).
-fn spawn(bytes: const u8[:], path: const u8[:], maps: const aukio::detail_Map[:], sys: i64&, pid: i64&) -> i64 {
-    // Everything the child needs is made before the fork: argv, the environment changes and the directory in C memory.
-    var argc = 1;
-    var envc = 0;
-    var at = 0;
-    var tag: u8 = 0;
-    var from = 0;
-    var to = 0;
-    loop {
-        at = aukio::detail_cmd_next(bytes, at, tag, from, to);
-        if at < 0 { break; }
-        if tag == aukio::detail_TAG_ARG { argc += 1; }
-        if tag == aukio::detail_TAG_SET || tag == aukio::detail_TAG_REMOVE || tag == aukio::detail_TAG_CLEAR { envc += 1; }
-    }
-    var owned: u64[>..] = [];
-    let argv = malloc(((argc + 1) * 8) as u64);
-    aukio::detail_require(argv != 0, "aukio: out of memory starting a child");
-    owned.push(argv);
-    var names:  u64[>..] = [];
-    var values: u64[>..] = [];
-    var tags:   u8[>..]  = [];
-    var dir:    u64      = 0;
-    var n = 0;
-    at = 0;
-    loop {
-        at = aukio::detail_cmd_next(bytes, at, tag, from, to);
-        if at < 0 { break; }
-        if tag == aukio::detail_TAG_PROGRAM || tag == aukio::detail_TAG_ARG {
-            let s = c_string(bytes[from..to]);
-            owned.push(s);
-            put_ptr(argv, n, s);
-            n += 1;
-        } else if tag == aukio::detail_TAG_SET || tag == aukio::detail_TAG_REMOVE || tag == aukio::detail_TAG_CLEAR {
-            let s = c_string(bytes[from..to]);
-            owned.push(s);
-            names.push(s);
-            values.push(0);
-            tags.push(tag);
-        } else if tag == aukio::detail_TAG_VALUE {
-            let s = c_string(bytes[from..to]);
-            owned.push(s);
-            if values.len > 0 { values[values.len - 1] = s; }
-        } else if tag == aukio::detail_TAG_DIR {
-            dir = c_string(bytes[from..to]);
-            owned.push(dir);
-        }
-    }
-    put_ptr(argv, n, 0);
-    let cpath = c_string(path[..path.len - 1]);
-    owned.push(cpath);
-    let null_path = c_string("/dev/null");
-    owned.push(null_path);
-    var fds:    i32[2] = [-1, -1];
-    var result: i64    = 0;
-    if pipe2(fds, 524288) < 0 {
-        result = failure(errno());
-    } else {
-        let parent = getpid();
-        let child = fork();
-        if child == 0 {
-            close(fds[0]);
-            child_side(maps, fds[1], parent, cpath, argv, names, values, tags, dir, null_path);
-            _exit(127);
-        }
-        close(fds[1]);
-        if child < 0 {
-            result = failure(errno());
-        } else {
-            // The pipe closes at a successful exec; an errno arrives when the child failed before or at it.
-            var code: i32 = 0;
-            var got:  i64 = 0;
-            loop {
-                got = read_i32(fds[0], code, 4);
-                if got < 0 && errno() == 4 { continue; }
-                break;
-            }
-            if got == 4 {
-                var status: i32 = 0;
-                while waitpid(child, status, 0) < 0 && errno() == 4 {}
-                result = failure(code);
-            } else {
-                sys = child_add(child);
-                pid = child;
-            }
-        }
-        close(fds[0]);
-    }
-    for q in owned { free(q); }
-    return result;
-}
-
-// Records a started child: its pidfd, registered with epoll and disarmed, when the kernel has pidfds.
+// Records a started child, with its pidfd when the kernel has pidfds. The pidfd joins epoll only while a task waits.
 fn child_add(pid: i32) -> i64 {
     var i: i64 = -1;
     for k in children.len { if !children[k].used { i = k; break; } }
@@ -832,27 +1012,35 @@ fn child_add(pid: i32) -> i64 {
         i = children.len - 1;
     }
     let pidfd = syscall3(434, pid, 0, 0) as i32;
-    children[i] = ChildRec { pid, pidfd, true, false, false, 0 };
-    if pidfd >= 0 { ctl(1, pidfd, EPOLLONESHOT, 0); }
+    children[i] = ChildRec { pid, if pidfd >= 0 { pidfd } else { -1 }, true, false, false, false, false, false, 0 };
     return i;
 }
 
-// A task waits for child `i` to end: arm its pidfd, one-shot and level triggered (it is readable once the child has
-// ended), or poll for it.
+// A task waits for child `i` to end: add its pidfd to epoll, one-shot and level triggered (it is readable once the
+// child has ended), or poll for it.
 fn proc_arm(i: i64, handle: u64) {
     let c .= children[i];
     c.handle = handle;
     if c.pidfd >= 0 {
-        ctl(3, c.pidfd, EPOLLIN | EPOLLONESHOT, handle);
+        if !c.armed {
+            if ctl(1, c.pidfd, EPOLLIN | EPOLLONESHOT, handle) != 0 { ctl(3, c.pidfd, EPOLLIN | EPOLLONESHOT, handle); }
+            c.armed = true;
+        } else {
+            ctl(3, c.pidfd, EPOLLIN | EPOLLONESHOT, handle);
+        }
     } else if !c.polled {
         c.polled = true;
         polled += 1;
     }
 }
 
-// The wait for child `i` ended.
+// The wait for child `i` ended: its pidfd leaves epoll, so it reports nothing while nobody waits.
 fn proc_disarm(i: i64) {
     let c .= children[i];
+    if c.armed {
+        epoll_ctl_null(ep, 2, c.pidfd, 0);
+        c.armed = false;
+    }
     if c.polled {
         c.polled = false;
         polled -= 1;
@@ -863,25 +1051,34 @@ fn proc_disarm(i: i64) {
 fn poll_children() {
     for k in children.len {
         let c = children[k];
-        if c.used && c.polled && exited(c.pid) { aukio::detail_os_event(c.handle, aukio::detail_READABLE); }
+        if c.used && c.polled && state(c.pid) != 0 { aukio::detail_os_event(c.handle, aukio::detail_READABLE); }
     }
 }
 
-// Whether child `pid` has ended, without reaping it.
-fn exited(pid: i32) -> bool {
+// Whether child `pid` has ended, without reaping it: 1 when it has, 0 while it runs, -1 when it is not this process's
+// child any more (reaped elsewhere).
+fn state(pid: i32) -> i64 {
     for k in 128 { info128[k] = 0; }
     // waitid(P_PID, pid, WEXITED | WNOHANG | WNOWAIT); si_pid at offset 16 is set once it has.
-    if waitid(1, pid, info128, 4 | 1 | 16777216) < 0 { return errno() == 10; }
+    if waitid(1, pid, info128, 4 | 1 | 16777216) < 0 { return if errno() == 10 { -1 } else { 0 }; }
     var v: i64 = 0;
     for k in 4 { v = v | ((info128[16 + k] as i64) << (8 * k)); }
-    return v != 0;
+    return if v != 0 { 1 } else { 0 };
 }
 
-// Whether child `i` has ended. When it has, whatever it left in its process group is killed, it is reaped, and its
-// exit code or signal is filled in: 1. 0 while it runs, or the failure.
+// Whether child `i` has ended. When it has, whatever it left in its process group is killed while it is still a
+// zombie (so its process and group ids cannot have been reused), it is reaped, and its exit code or signal is filled
+// in: 1. 0 while it runs. `ECHILD` when its status was taken by someone else (SIGCHLD ignored after the runtime
+// started): it is never signalled again.
 fn proc_poll(i: i64, asked: i32, code: i32&, signal: i32&) -> i64 {
     let c .= children[i];
-    if !exited(c.pid) { return 0; }
+    if c.lost { return failure(10); }
+    let s = state(c.pid);
+    if s == 0 { return 0; }
+    if s < 0 {
+        c.lost = true;
+        return failure(10);
+    }
     kill(0 - c.pid, 9);
     var status: i32 = 0;
     var r:      i32 = -1;
@@ -891,11 +1088,10 @@ fn proc_poll(i: i64, asked: i32, code: i32&, signal: i32&) -> i64 {
         break;
     }
     if r < 0 {
-        // Reaped elsewhere (SIGCHLD ignored, or another waitpid): the status is lost.
-        code = -1;
-        signal = 0;
-        return 1;
+        c.lost = true;
+        return failure(10);
     }
+    c.reaped = true;
     if status & 127 == 0 {
         code = (status >> 8) & 255;
         signal = 0;
@@ -907,9 +1103,10 @@ fn proc_poll(i: i64, asked: i32, code: i32&, signal: i32&) -> i64 {
 }
 
 // Sends `sig` to child `i`'s whole process group (it leads one). Zero, or the failure; a group that is already gone
-// is not a failure.
+// is not a failure. A reaped or lost child is never signalled: its ids may belong to someone else.
 fn proc_signal(i: i64, sig: i32) -> i64 {
     let c .= children[i];
+    if c.reaped || c.lost { return 0; }
     if kill(0 - c.pid, sig) < 0 {
         let e = errno();
         if e != 3 { return failure(e); }
@@ -917,19 +1114,21 @@ fn proc_signal(i: i64, sig: i32) -> i64 {
     return 0;
 }
 
-// Forgets child `i`. One that was not reaped yet (`reaped` false) stays as an orphan until `reap_orphans` reaps it.
+// Forgets child `i`. One that was not reaped yet stays as an orphan that the runtime reaps from its loop once it has
+// ended (it was killed with its group before), so it never stays a zombie and the release never waits.
 fn proc_release(i: i64, reaped: bool) {
+    proc_disarm(i);
     let c .= children[i];
-    if c.polled {
-        c.polled = false;
-        polled -= 1;
-    }
     if c.pidfd >= 0 {
-        epoll_ctl_null(ep, 2, c.pidfd, 0);
         close(c.pidfd);
         c.pidfd = -1;
     }
-    if reaped { c.used = false; } else { c.orphan = true; }
+    if c.reaped || c.lost || reaped {
+        c.used = false;
+    } else {
+        c.orphan = true;
+        orphans += 1;
+    }
 }
 
 // Reaps the orphans that have ended.
@@ -941,6 +1140,7 @@ fn reap_orphans() {
             if r == children[k].pid || (r < 0 && errno() == 10) {
                 children[k].used = false;
                 children[k].orphan = false;
+                orphans -= 1;
             }
         }
     }

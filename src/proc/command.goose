@@ -196,8 +196,10 @@ fn clear_env(cmd: Command) {
     detail_cmd_put(detail_cmd_check(cmd), detail_TAG_CLEAR, "");
 }
 
-// Starts the child in directory `dir` instead of the parent's working directory. A relative program path is still
-// found from the parent's working directory.
+// Starts the child in directory `dir` instead of the parent's working directory. A relative `dir` is taken from the
+// parent's working directory. The program is still found from the parent's working directory, as are relative PATH
+// entries: the runtime runs it by its absolute path. A directory that does not exist makes `aukio::spawn_process`
+// return `Err.Invalid`.
 fn current_dir(cmd: Command, dir: const u8[:]) {
     detail_cmd_put(detail_cmd_check(cmd), detail_TAG_DIR, dir);
 }
@@ -321,10 +323,13 @@ fn detail_try_dir(dir: const u8[:], name: const u8[:], exts: const u8[:], out: u
     return Found { Err.NotFound, 0 };
 }
 
+// The program found at `path`, as an absolute path, so a child started in another directory runs this program.
 fn detail_found(path: const u8[:], out: u8[:]) -> Found {
-    if path.len > out.len { return Found { Err.Invalid, path.len }; }
-    copy_bytes(out, path);
-    return Found { Err.Ok, path.len };
+    var full: u8[>..] = [];
+    if !aukio_sys::absolute(path, full) { return Found { Err.NotFound, 0 }; }
+    if full.len > out.len { return Found { Err.Invalid, full.len }; }
+    copy_bytes(out, full);
+    return Found { Err.Ok, full.len };
 }
 
 // The PATH a command's program is looked up in: the last `PATH` the command sets, none after a clear that is not
@@ -377,7 +382,7 @@ fn detail_env_name_is(name: const u8[:], want: const u8[:]) -> bool {
     return true;
 }
 
-// Looks `name` up as a command would and writes the full path of the program into `out`, without running anything:
+// Looks `name` up as a command would and writes the absolute path of the program into `out`, without running anything:
 // for an app to see whether an optional tool is installed. A name with a directory separator is checked as it is;
 // any other is searched for in the directories of `PATH`, in order (on Windows with each extension of `PATHEXT` when
 // the name has none). Never waits. `Err.NotFound` when there is no such program, `Err.Invalid` when the name is empty
@@ -388,7 +393,9 @@ fn find_program(name: const u8[:], out: u8[:]) -> Found {
     for c in name { if c == 0 { return Found { Err.Invalid, 0 }; } }
     if !detail_real {
         if !detail_sim_script_exists(name) { return Found { Err.NotFound, 0 }; }
-        return detail_found(name, out);
+        if name.len > out.len { return Found { Err.Invalid, name.len }; }
+        copy_bytes(out, name);
+        return Found { Err.Ok, name.len };
     }
     var search: u8[>..] = [];
     let have = env("PATH", search);

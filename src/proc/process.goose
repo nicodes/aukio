@@ -32,6 +32,9 @@ struct Spawned { err: Err, child: Child }
 // and `code` the exit code when the child exited by itself, or `signal` is the signal that ended it and `code` is -1
 // (on Windows, where there are no signals, a child ended by `aukio::terminate_child` or `aukio::kill_child` reports 15
 // or 9). `Err.Again` from `try_wait` while it runs; `Err.Cancelled` when the waiting task was asked to stop.
+// `Err.Os { 10 }` (ECHILD) on Linux and macOS when the exit status was taken by someone else, which happens when the
+// program sets SIGCHLD to be ignored after the runtime started (the runtime resets an inherited "ignore" at start):
+// the child has ended, its status is unknown, and it is never signalled again.
 struct Exit { err: Err = Err.Ok, code: i32 = 0, signal: i32 = 0 }
 
 // One mapping of the child's descriptors, for the backend: descriptor `child_fd` gets the null device (mode 0), the
@@ -148,7 +151,11 @@ fn detail_cmd_program(bytes: const u8[:]) -> const u8[:] {
 }
 
 // True for a Windows batch file, which `cmd.exe` would parse with rules of its own: Aukio does not start one directly.
-fn detail_is_batch(path: const u8[:]) -> bool {
+fn detail_is_batch(full: const u8[:]) -> bool {
+    // Windows drops trailing dots and spaces from a file name, so `x.bat.` and `x.bat ` are batch files too.
+    var n = full.len;
+    while n > 0 && (full[n - 1] == '.' || full[n - 1] == ' ') { n -= 1; }
+    let path = full[..n];
     if path.len < 4 || path[path.len - 4] != '.' { return false; }
     var e: u8[3] = [0; 3];
     for k in 3 {
@@ -157,6 +164,25 @@ fn detail_is_batch(path: const u8[:]) -> bool {
         e[k] = c;
     }
     return (e[0] == 'b' && e[1] == 'a' && e[2] == 't') || (e[0] == 'c' && e[1] == 'm' && e[2] == 'd');
+}
+
+// The last directory the command sets, or nothing.
+fn detail_cmd_dir(bytes: const u8[:]) -> const u8[:] {
+    var at = 0;
+    var tag: u8 = 0;
+    var from = 0;
+    var to = 0;
+    var df = 0;
+    var dt = 0;
+    loop {
+        at = detail_cmd_next(bytes, at, tag, from, to);
+        if at < 0 { break; }
+        if tag == detail_TAG_DIR {
+            df = from;
+            dt = to;
+        }
+    }
+    return bytes[df..dt];
 }
 
 // Undoes a start that failed: the parent's ends close, the child's ends close, the command is used up.
@@ -200,6 +226,9 @@ fn spawn_process(cmd: Command&) -> Spawned {
         return detail_spawn_fail(i, made, ends, e);
     }
     if aukio_sys::WINDOWS_PATHS && detail_is_batch(path[..found.n]) { return detail_spawn_fail(i, made, ends, Err.Unsupported); }
+    // A working directory that does not exist is the command's fault, not a missing program.
+    let dir = detail_cmd_dir(bytes);
+    if dir.len > 0 && !is_dir(dir) { return detail_spawn_fail(i, made, ends, Err.Invalid); }
     // The standard streams: pipes are made now; the null device and inheritance are the backend's.
     var maps:      detail_Map[..11] = [];
     var std_pipes: u64[3]           = [0, 0, 0];
@@ -295,8 +324,8 @@ fn detail_proc_signal(i: i64, sig: i32) -> Err {
 }
 
 // Frees the runtime's record of a child. A child still running is killed with its group or job first. Every pipe of
-// the child that is still open in the parent, extra pipes included, is closed. On Linux and macOS a killed child that
-// has not ended within a few milliseconds is reaped later by the runtime, so it never stays a zombie. Later use of the
+// the child that is still open in the parent, extra pipes included, is closed. Never waits: on Linux and macOS a killed
+// child that has not ended yet is reaped by the runtime's loop once it has, so it never stays a zombie. Later use of the
 // handle or a copy stops the program; release a child only when no task waits on it.
 fn release_child(child: Child&) {
     let i = detail_proc_check(child);
@@ -309,17 +338,10 @@ fn release_child(child: Child&) {
 
 fn detail_proc_release(i: i64) {
     if !detail_procs[i].done {
+        // Killed, and reaped now if it has already ended; otherwise the backend reaps it from the runtime's loop. A
+        // release never waits.
         detail_proc_signal(i, 9);
-        if !detail_procs[i].sim {
-            // A killed process ends within moments; give it a few milliseconds to be reaped now.
-            var tries = 0;
-            while tries < 20 {
-                let e = detail_proc_poll(i);
-                if e.err != Err.Again { break; }
-                sleep_ms(1);
-                tries += 1;
-            }
-        }
+        if !detail_procs[i].sim { detail_proc_poll(i); }
     }
     let p = detail_procs[i];
     for h in p.pipes { if detail_source_live(h) { detail_pipe_close_any(h); } }

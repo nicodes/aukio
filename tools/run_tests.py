@@ -305,21 +305,77 @@ def network():
 
 
 PROCESS_PROGRAM = "tests/process/main.goose"
+PROCESS_FIXTURE = ".artifacts/process-fixture"
+
+
+def process_fixture():
+    """Files the child-process test runs: tool.sh, a decoy of the same relative name under other/, and a batch file."""
+    root = ROOT / PROCESS_FIXTURE
+    shutil.rmtree(root, ignore_errors=True)
+    (root / "other" / PROCESS_FIXTURE).mkdir(parents=True)
+    for path, word in ((root / "tool.sh", "real"), (root / "other" / PROCESS_FIXTURE / "tool.sh", "decoy")):
+        path.write_text(f"#!/bin/sh\necho {word}\n", encoding="utf-8")
+        path.chmod(0o755)
+    (root / "x.bat").write_text("@echo batch\r\n", encoding="utf-8")
+
+
+def block_close_range():
+    """Runs in the child before exec: a seccomp filter makes close_range and pidfd_open fail with ENOSYS, as on
+    kernels before 5.11 and 5.3, so the test exercises Aukio's fallbacks."""
+    import ctypes
+    import struct
+    arch = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}[platform.machine()]
+    allow, enosys = 0x7FFF0000, 0x00050000 | 38
+
+    def op(code, k, jt=0, jf=0):
+        return struct.pack("HBBI", code, jt, jf, k)
+
+    program = b"".join([op(0x20, 4), op(0x15, arch, 1, 0), op(0x06, allow),
+                        op(0x20, 0), op(0x15, 434, 2, 0), op(0x15, 436, 1, 0), op(0x06, allow), op(0x06, enosys)])
+    buffer = ctypes.create_string_buffer(program)
+
+    class Program(ctypes.Structure):
+        _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+
+    fprog = Program(len(program) // 8, ctypes.addressof(buffer))
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(38, 1, 0, 0, 0) != 0 or libc.prctl(22, 2, ctypes.byref(fprog), 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "seccomp")
+
+
+def ignore_sigchld_and_sigpipe():
+    """Runs in the child before exec: the program starts with SIGCHLD and SIGPIPE ignored, which exec keeps."""
+    import signal
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
 
 
 def processes():
     """Real child processes on both Goose backends: a Python child (tests/process/child.py, run by this interpreter)
-    driven through pipes. The expected output is the same on every system."""
+    driven through pipes. The expected output is the same on every system. On Linux and macOS the program inherits a
+    descriptor without close-on-exec that no child may see, and the native build runs again with SIGCHLD and SIGPIPE
+    ignored; on Linux it runs once more with close_range and pidfd_open blocked."""
     want = expected_text("process.out")
     goose = goose_binary()
     child = str(ROOT / "tests" / "process" / "child.py")
+    process_fixture()
+    arguments = [sys.executable, child, PROCESS_FIXTURE]
+    unix = os_name() != "windows"
+    leaked = os.open(os.devnull, os.O_RDONLY) if unix else None
+    if leaked is not None:
+        os.set_inheritable(leaked, True)
+
+    def launch(command, env=None, preexec=None):
+        return subprocess.run([str(part) for part in command], cwd=ROOT, env=env or goose_env(), capture_output=True,
+                              text=True, timeout=TIMEOUT, pass_fds=(leaked,) if unix else (), preexec_fn=preexec)
+
     stage = tempfile.mkdtemp(prefix="aukio-process-", dir=ensure_artifacts())
     try:
         try:
-            first = execute([goose, "run", "--debug", PROCESS_PROGRAM, "--", sys.executable, child])
+            first = launch([goose, "run", "--debug", PROCESS_PROGRAM, "--", *arguments])
         except subprocess.TimeoutExpired:
-            if os_name() != "windows":
-                trace_hang([goose, "run", "--debug", PROCESS_PROGRAM, "--", sys.executable, child])
+            if unix:
+                trace_hang([goose, "run", "--debug", PROCESS_PROGRAM, "--", *arguments])
             raise
         check_output(f"{PROCESS_PROGRAM} (run)", first, want)
         if NATIVE:
@@ -327,8 +383,18 @@ def processes():
             built = execute([goose, "build", "--debug", PROCESS_PROGRAM, "-o", binary])
             if built.returncode != 0:
                 raise AssertionError(f"{PROCESS_PROGRAM} did not build\n{built.stdout}{built.stderr}")
-            check_output(f"{PROCESS_PROGRAM} (native)", execute([binary, sys.executable, child]), want)
+            check_output(f"{PROCESS_PROGRAM} (native)", launch([binary, *arguments]), want)
+            if unix:
+                env = dict(goose_env(), AUKIO_TEST_SIGPIPE="ign")
+                check_output(f"{PROCESS_PROGRAM} (native, SIGCHLD and SIGPIPE ignored)",
+                             launch([binary, *arguments], env=env, preexec=ignore_sigchld_and_sigpipe), want)
+            if os_name() == "linux" and platform.machine() in ("x86_64", "aarch64"):
+                print(f"kernel {platform.release()} {platform.machine()}: rerun with close_range and pidfd_open blocked")
+                check_output(f"{PROCESS_PROGRAM} (native, without close_range and pidfd_open)",
+                             launch([binary, *arguments], preexec=block_close_range), want)
     finally:
+        if leaked is not None:
+            os.close(leaked)
         shutil.rmtree(stage, ignore_errors=True)
     print(f"ok {PROCESS_PROGRAM}")
 

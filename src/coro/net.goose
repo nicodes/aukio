@@ -20,6 +20,7 @@ coro fn aukio::accept(listener: aukio::TcpListener) -> aukio::Accepted yield auk
         if aukio::detail_budget_spent() {
             let e = aukio::yield_now();
             if e != aukio::Err.Ok { return aukio::Accepted { e, aukio::TcpStream {} }; }
+            if !aukio::detail_source_live(listener.source) { return aukio::Accepted { aukio::Err.Closed, aukio::TcpStream {} }; }
         }
         let i = aukio::detail_source_check(listener.source);
         var a = aukio::Accepted { aukio::Err.Again, aukio::TcpStream {} };
@@ -36,6 +37,8 @@ coro fn aukio::accept(listener: aukio::TcpListener) -> aukio::Accepted yield auk
         w.items.push(aukio::Interest.Readable { listener.source });
         let ev = yield w;
         if aukio::detail_is_cancel(ev) { return aukio::Accepted { aukio::Err.Cancelled, aukio::TcpStream {} }; }
+        // The listener was closed by another task while this one waited.
+        if !aukio::detail_source_live(listener.source) { return aukio::Accepted { aukio::Err.Closed, aukio::TcpStream {} }; }
     }
 }
 
@@ -61,6 +64,8 @@ coro fn aukio::connect(stream: aukio::TcpStream, addr: aukio::Addr) -> aukio::Er
         w.items.push(aukio::Interest.Writable { stream.source });
         let ev = yield w;
         if aukio::detail_is_cancel(ev) { return aukio::Err.Cancelled; }
+        // The stream was closed by another task while this one waited.
+        if !aukio::detail_source_live(stream.source) { return aukio::Err.Closed; }
         let r = aukio::detail_sock_connect_finish(stream.source);
         if r != aukio::Err.Again { return r; }
     }
@@ -74,6 +79,7 @@ coro fn aukio::read(stream: aukio::TcpStream, out: u8[:]) -> aukio::Io yield auk
         if aukio::detail_budget_spent() {
             let e = aukio::yield_now();
             if e != aukio::Err.Ok { return aukio::Io { 0, e }; }
+            if !aukio::detail_source_live(stream.source) { return aukio::Io { 0, aukio::Err.Closed }; }
         }
         let r = aukio::detail_stream_try_read(stream.source, out);
         if r.err != aukio::Err.Again {
@@ -84,6 +90,8 @@ coro fn aukio::read(stream: aukio::TcpStream, out: u8[:]) -> aukio::Io yield auk
         w.items.push(aukio::Interest.Readable { stream.source });
         let ev = yield w;
         if aukio::detail_is_cancel(ev) { return aukio::Io { 0, aukio::Err.Cancelled }; }
+        // The stream was closed by another task while this one waited.
+        if !aukio::detail_source_live(stream.source) { return aukio::Io { 0, aukio::Err.Closed }; }
     }
 }
 
@@ -110,6 +118,8 @@ coro fn aukio::wait_readable(stream: aukio::TcpStream, timeout_ms: i64) -> aukio
         w.deadline = deadline;
         let ev = yield w;
         if aukio::detail_is_cancel(ev) { return aukio::Err.Cancelled; }
+        // The stream was closed by another task while this one waited.
+        if !aukio::detail_source_live(stream.source) { return aukio::Err.Closed; }
         match ev {
             Timeout => { return aukio::Err.TimedOut; },
             _ => {},
@@ -124,6 +134,7 @@ coro fn aukio::write(stream: aukio::TcpStream, data: const u8[:]) -> aukio::Io y
         if aukio::detail_budget_spent() {
             let e = aukio::yield_now();
             if e != aukio::Err.Ok { return aukio::Io { 0, e }; }
+            if !aukio::detail_source_live(stream.source) { return aukio::Io { 0, aukio::Err.Closed }; }
         }
         let r = aukio::detail_stream_try_write(stream.source, data);
         if r.err != aukio::Err.Again {
@@ -134,6 +145,8 @@ coro fn aukio::write(stream: aukio::TcpStream, data: const u8[:]) -> aukio::Io y
         w.items.push(aukio::Interest.Writable { stream.source });
         let ev = yield w;
         if aukio::detail_is_cancel(ev) { return aukio::Io { 0, aukio::Err.Cancelled }; }
+        // The stream was closed by another task while this one waited.
+        if !aukio::detail_source_live(stream.source) { return aukio::Io { 0, aukio::Err.Closed }; }
     }
 }
 

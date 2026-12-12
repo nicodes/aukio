@@ -40,13 +40,25 @@ message 0: Err.Ok true '{"id":0}'
 message 1: Err.Ok true '{"id":1}'
 message 2: Err.Ok true '{"id":2}'
 three megabytes through descriptor 3 and back on 4: Err.Ok Err.Ok true true
-in parts: Err.Invalid 4 Err.Invalid 4 Err.Ok 2 true '0123456789'
+in parts: Err.Invalid 4 Err.Invalid 4 Err.Invalid 2 true '0123456789'
 extra pipe end: Err.Ok 0
 pipes exit: 0
 descriptors 3 and 4: Err.Ok 'by descriptor'
 descriptors exit: 0
 environment: value=set by aukio gone=False dir=tests args=two words|quote"d||back\slash\
 terminal: none
+find_program gives an absolute path: Err.Ok true
+a relative program with another working directory runs: real
+a relative PATH entry with another working directory runs: real
+descriptors the child has beyond the standard three: fds: none
+with an extra pipe on 5: Err.Ok fds: 5
+readers woken with Err.Closed when their pipe was closed: 10 of 10
+batch files are refused, trailing dots and spaces too: true
+a working directory that does not exist: Err.Invalid
+released 20 running children without waiting: true
+and they were reaped: true
+the child gets SIGPIPE as the program started with it: true
+the environment block is sorted: sorted
 held after the run: 0
 after shutdown: Err.Ok true
 held at the end: 0

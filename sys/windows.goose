@@ -36,6 +36,8 @@ extern "kernel32" {
     fn peek_u64(dst: u64&, src: u64, n: u64) = "RtlMoveMemory";
     fn peek(dst: u8&, src: u64, n: u64) = "RtlMoveMemory";
     fn GetLastError() -> u32;
+    fn SetLastError(e: u32);
+    fn GetFullPathNameW(name: u64, n: u32, out: u64, part: u64) -> u32;
     fn GetProcessHeap() -> u64;
     fn HeapAlloc(heap: u64, flags: u32, n: u64) -> u64;
     fn HeapFree(heap: u64, flags: u32, p: u64) -> i32;
@@ -593,9 +595,12 @@ fn pipe_close(fd: i64) {
         return;
     }
     if q.busy {
+        // The OVERLAPPED and buffer stay the kernel's until the operation is no longer pending. The event is shared by
+        // every pipe, so waiting on it proves nothing: look at the operation itself until the cancel has finished.
         CancelIoEx(q.h, q.mem);
+        while !pipe_done(fd) { Sleep(1); }
         var got: u32 = 0;
-        GetOverlappedResult(q.h, q.mem, got, 1);
+        GetOverlappedResult(q.h, q.mem, got, 0);
         q.busy = false;
         pipe_ops -= 1;
     }
@@ -604,6 +609,30 @@ fn pipe_close(fd: i64) {
 
 // Closes the parent's copy of a child's end.
 fn child_end_close(h: i64) { if h != 0 && h != -1 { CloseHandle(h as u64); } }
+
+// Writes the absolute form of `path` into `out`, from `GetFullPathNameW`, which also drops trailing dots and spaces
+// from the last name as the file system does. False when it fails.
+fn absolute(path: const u8[:], out: u8[>..]&) -> bool {
+    let w = wide(path);
+    let n = GetFullPathNameW(w, 0, 0, 0);
+    if n == 0 {
+        heap_free(w);
+        return false;
+    }
+    let full = heap_alloc((n as i64 + 1) * 2);
+    let m = GetFullPathNameW(w, n, full, 0);
+    heap_free(w);
+    if m == 0 || m >= n {
+        heap_free(full);
+        return false;
+    }
+    let size = WideCharToMultiByte_size(65001, 0, full, m as i32, 0, 0, 0, 0);
+    let start = out.len;
+    for k in size { out.push(0); }
+    WideCharToMultiByte(65001, 0, full, m as i32, out[start], size, 0, 0);
+    heap_free(full);
+    return true;
+}
 
 // Whether `path` names a file (not a directory).
 fn is_program(path: const u8[:]) -> bool {
@@ -644,6 +673,24 @@ fn entry_is(entry: const u8[:], name: const u8[:]) -> bool {
     if entry.len <= name.len || entry[name.len] != '=' { return false; }
     for k in name.len { if lower(entry[k]) != lower(name[k]) { return false; } }
     return true;
+}
+
+// Whether entry `a` sorts before entry `b`: by name (up to the first `=` after the first byte), ignoring ASCII case.
+fn env_less(a: const u8[:], b: const u8[:]) -> bool {
+    var na = 1;
+    while na < a.len && a[na] != '=' { na += 1; }
+    var nb = 1;
+    while nb < b.len && b[nb] != '=' { nb += 1; }
+    var k = 0;
+    while k < na && k < nb {
+        var x = a[k];
+        var y = b[k];
+        if x >= 'a' && x <= 'z' { x -= 32; }
+        if y >= 'a' && y <= 'z' { y -= 32; }
+        if x != y { return x < y; }
+        k += 1;
+    }
+    return na < nb;
 }
 
 // The environment strings for the child: the parent's with the command's changes, as UTF-16 in the heap.
@@ -703,12 +750,23 @@ fn env_block(bytes: const u8[:]) -> u64 {
             keep.push(true);
         }
     }
-    var out: u8[>..] = [];
+    // The block is sorted by name, ignoring case, as Windows documents it must be.
+    var order: i64[>..] = [];
     for k in keep.len {
         if keep[k] {
-            out.append(text[starts[k]..ends[k]]);
-            out.push(0);
+            order.push(k);
+            var j = order.len - 1;
+            while j > 0 && env_less(text[starts[k]..ends[k]], text[starts[order[j - 1]]..ends[order[j - 1]]]) {
+                order[j] = order[j - 1];
+                j -= 1;
+            }
+            order[j] = k;
         }
+    }
+    var out: u8[>..] = [];
+    for k in order {
+        out.append(text[starts[k]..ends[k]]);
+        out.push(0);
     }
     if out.len == 0 { out.push(0); }
     out.push(0);
@@ -852,17 +910,25 @@ fn spawn(bytes: const u8[:], path: const u8[:], maps: const aukio::detail_Map[:]
             var id: u64 = 0;
             peek_u64(id, info + 16, 4);
             let job = make_job(process);
-            ResumeThread(thread);
-            CloseHandle(thread);
-            var i: i64 = -1;
-            for k in children.len { if !children[k].used { i = k; break; } }
-            if i < 0 {
-                children.push(ProcRec {});
-                i = children.len - 1;
+            if job == 0 {
+                // Without a job nothing could end what the child starts: end the suspended child and fail.
+                result = failure(GetLastError() as i32);
+                TerminateProcess(process, KILL_CODE);
+                CloseHandle(thread);
+                CloseHandle(process);
+            } else {
+                ResumeThread(thread);
+                CloseHandle(thread);
+                var i: i64 = -1;
+                for k in children.len { if !children[k].used { i = k; break; } }
+                if i < 0 {
+                    children.push(ProcRec {});
+                    i = children.len - 1;
+                }
+                children[i] = ProcRec { true, process, job, id as i64, false, false, 0 };
+                sys = i;
+                pid = id as i64;
             }
-            children[i] = ProcRec { true, process, job, id as i64, false, false, 0 };
-            sys = i;
-            pid = id as i64;
         }
         heap_free(info);
         DeleteProcThreadAttributeList(attrs);
@@ -880,8 +946,8 @@ fn spawn(bytes: const u8[:], path: const u8[:], maps: const aukio::detail_Map[:]
     return result;
 }
 
-// A job object holding `process`, which kills everything in it when its last handle closes. 0 when the system
-// refuses one: the child is then ended by its process handle alone.
+// A job object holding `process`, which kills everything in it when its last handle closes. 0 when the system refuses
+// one: `spawn` then ends the suspended child and fails, since nothing could end what it starts.
 fn make_job(process: u64) -> u64 {
     let job = CreateJobObjectW(0, 0);
     if job == 0 { return 0; }
@@ -889,9 +955,11 @@ fn make_job(process: u64) -> u64 {
     let info = heap_alloc(144);
     put32(info, 16, 8192);
     let ok = SetInformationJobObject(job, 9, info, 144) != 0 && AssignProcessToJobObject(job, process) != 0;
+    let e = GetLastError();
     heap_free(info);
     if !ok {
         CloseHandle(job);
+        SetLastError(e);
         return 0;
     }
     return job;

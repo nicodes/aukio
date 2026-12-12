@@ -100,6 +100,22 @@ def main(argv):
         out(f"value={os.environ.get('AUKIO_TEST_VALUE', '-')} gone={'AUKIO_TEST_GONE' in os.environ} "
             f"dir={os.path.basename(os.getcwd())} args={'|'.join(argv[2:])}\n")
         return 0
+    if mode == "fds":
+        # The descriptors open beyond the standard three, found without opening any.
+        found = []
+        for fd in range(3, 1024):
+            try:
+                os.fstat(fd)
+            except OSError:
+                continue
+            found.append(str(fd))
+        out("fds: " + (",".join(found) or "none") + "\n")
+        return 0
+    if mode == "envorder":
+        names = [name for name in os.environ]
+        upper = [name.upper() for name in names]
+        out(("sorted" if upper == sorted(upper) and "AAA_AUKIO_FIRST" in upper else "unsorted " + ",".join(names)) + "\n")
+        return 0
     if mode == "tty":
         out("terminal: " + terminal() + "\n")
         return 0
@@ -132,12 +148,8 @@ def running(pid):
         return False
     except PermissionError:
         return True
-    # A zombie still answers kill(0); one whose parent is gone is reaped by init at once.
-    try:
-        with open(f"/proc/{pid}/stat") as handle:
-            return handle.read().split(")")[-1].split()[0] != "Z"
-    except OSError:
-        return True
+    # A zombie still answers kill(0) and counts as alive here: a process is gone once it is reaped.
+    return True
 
 
 def terminal():
