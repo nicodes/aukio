@@ -2,7 +2,7 @@
 
     python tools/run_tests.py unit          # examples, layout and platform programs
     python tools/run_tests.py security      # aborts and the platform generator's input checks
-    python tools/run_tests.py integration   # a consumer package importing Aukio, and the terminal tests
+    python tools/run_tests.py integration   # a consumer package importing Aukio, sockets, child processes and the terminal tests
     python tools/run_tests.py timing        # the 60 Hz pacing test
     python tools/run_tests.py sim           # the seeded wake-protocol fuzzer
     python tools/run_tests.py check         # type-check every example and test program
@@ -35,6 +35,7 @@ UNIT = [
     ("examples/timeouts/main.goose", [], "timeouts.out"),
     ("examples/channels/main.goose", [], "channels.out"),
     ("examples/simulation/main.goose", [], "simulation.out"),
+    ("examples/supervisor/main.goose", [], "supervisor.out"),
     ("tests/layout/app/main.goose", [], "layout.out"),
     ("tests/platform/main.goose", ["{os}"], "platform.out"),
     ("tests/unit/tasks.goose", [], "unit_tasks.out"),
@@ -46,6 +47,7 @@ UNIT = [
     ("tests/unit/net.goose", [], "unit_net.out"),
     ("tests/unit/wake.goose", [], "unit_wake.out"),
     ("tests/unit/deprecated.goose", [], "unit_deprecated.out"),
+    ("tests/unit/process.goose", [], "unit_process.out"),
     ("tests/real/timers.goose", [], "real_timers.out"),
     ("benchmarks/resume/main.goose", ["check"], "resume_bench.out"),
 ]
@@ -140,7 +142,7 @@ def programs():
     for directory in ("tests/unit", "tests/sim", "tests/security", "tests/real"):
         found += sorted(str(path.relative_to(ROOT)).replace(os.sep, "/") for path in (ROOT / directory).glob("*.goose"))
     # The terminal programs bind their own system libraries, so only the one for this system is checked.
-    return found + ["tests/platform/main.goose", "tests/layout/app/main.goose", net_program()] + [p for p in [terminal_program()] if (ROOT / p).exists()]
+    return found + ["tests/platform/main.goose", "tests/layout/app/main.goose", net_program(), PROCESS_PROGRAM] + [p for p in [terminal_program()] if (ROOT / p).exists()]
 
 
 def check():
@@ -302,6 +304,35 @@ def network():
     print(f"ok {program}")
 
 
+PROCESS_PROGRAM = "tests/process/main.goose"
+
+
+def processes():
+    """Real child processes on both Goose backends: a Python child (tests/process/child.py, run by this interpreter)
+    driven through pipes. The expected output is the same on every system."""
+    want = expected_text("process.out")
+    goose = goose_binary()
+    child = str(ROOT / "tests" / "process" / "child.py")
+    stage = tempfile.mkdtemp(prefix="aukio-process-", dir=ensure_artifacts())
+    try:
+        try:
+            first = execute([goose, "run", "--debug", PROCESS_PROGRAM, "--", sys.executable, child])
+        except subprocess.TimeoutExpired:
+            if os_name() != "windows":
+                trace_hang([goose, "run", "--debug", PROCESS_PROGRAM, "--", sys.executable, child])
+            raise
+        check_output(f"{PROCESS_PROGRAM} (run)", first, want)
+        if NATIVE:
+            binary = os.path.join(stage, "process" + EXE)
+            built = execute([goose, "build", "--debug", PROCESS_PROGRAM, "-o", binary])
+            if built.returncode != 0:
+                raise AssertionError(f"{PROCESS_PROGRAM} did not build\n{built.stdout}{built.stderr}")
+            check_output(f"{PROCESS_PROGRAM} (native)", execute([binary, sys.executable, child]), want)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    print(f"ok {PROCESS_PROGRAM}")
+
+
 def terminal():
     """A program waiting on a terminal, driven through a pseudo-terminal (Linux, macOS) or ConPTY (Windows)."""
     if os_name() not in TERMINAL_SYSTEMS:
@@ -353,7 +384,7 @@ def ensure_artifacts():
 
 
 def main(argv):
-    groups = {"unit": [unit], "security": [aborts, generator], "integration": [integration, network, terminal], "check": [check], "sim": [sim],
+    groups = {"unit": [unit], "security": [aborts, generator], "integration": [integration, network, processes, terminal], "check": [check], "sim": [sim],
               "timing": [timing]}
     if len(argv) != 2 or argv[1] not in groups:
         raise SystemExit(__doc__)

@@ -134,7 +134,8 @@ fn detail_resize_source() -> u64 {
 // report disarms it; a signal is blocked from now until the wait ends.
 fn detail_os_arm(si: i64, reader: bool) {
     let s .= detail_sources[si];
-    detail_require(reader || s.kind == detail_SOURCE_WATCH || s.kind == detail_SOURCE_SOCKET, "aukio: only a watched descriptor or a stream can be waited on for writing");
+    detail_require(reader || s.kind == detail_SOURCE_WATCH || s.kind == detail_SOURCE_SOCKET || s.kind == detail_SOURCE_OSPIPE,
+                   "aukio: only a watched descriptor, a stream or a pipe can be waited on for writing");
     detail_os_waiting += 1;
     if s.kind == detail_SOURCE_WATCH {
         aukio_sys::source_arm(s.fd, detail_source_handle(si), s.has_reader, s.has_writer);
@@ -145,6 +146,8 @@ fn detail_os_arm(si: i64, reader: bool) {
     } else if s.kind == detail_SOURCE_RESIZE {
         detail_waiting_resize += 1;
         aukio_sys::resize_begin();
+    } else if s.kind == detail_SOURCE_PROC {
+        aukio_sys::proc_arm(s.fd, detail_source_handle(si));
     }
 }
 
@@ -159,6 +162,8 @@ fn detail_os_disarm(si: i64, reader: bool) {
     } else if s.kind == detail_SOURCE_RESIZE {
         detail_waiting_resize -= 1;
         aukio_sys::resize_end();
+    } else if s.kind == detail_SOURCE_PROC {
+        aukio_sys::proc_disarm(s.fd);
     }
 }
 
@@ -190,8 +195,9 @@ fn detail_os_event(handle: u64, bits: u8) {
     let i = (handle & 4294967295) as i64;
     if i >= detail_sources.len { return; }
     if !detail_sources[i].used || detail_sources[i].generation != ((handle >> 32) as! u32) { return; }
-    if detail_sources[i].kind == detail_SOURCE_SOCKET || detail_sources[i].kind == detail_SOURCE_LISTENER {
-        // Sockets are edge triggered: the report only sets the cached bits, and the tasks they satisfy wake.
+    let kind = detail_sources[i].kind;
+    if kind == detail_SOURCE_SOCKET || kind == detail_SOURCE_LISTENER || kind == detail_SOURCE_OSPIPE {
+        // Sockets and pipes are edge triggered: the report only sets the cached bits, and the tasks they satisfy wake.
         detail_host_woke = true;
         detail_source_update(i, bits, 0);
         return;

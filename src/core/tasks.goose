@@ -447,7 +447,10 @@ fn detail_poll_budget<TT>(tasks: TT&, budget_ns: i64) -> i64 {
 }
 
 // Asks every task to stop, lets them clean up for `deadline_ms` milliseconds of runtime clock, then kills the rest and
-// closes the sockets and listeners that are still open.
+// closes the sockets and listeners that are still open. Child processes that are still running then are killed with
+// their process group (or job) and reaped, and the parent's ends of their pipes closed; their records stay, so
+// `aukio::try_wait` reports how each ended. To stop a child gracefully, do it in the cancel path of the task that
+// supervises it (`aukio::stop_child`), within the deadline.
 // A task that keeps running after the cancel was delivered is killed at the deadline like any other.
 fn shutdown<TT>(tasks: TT&, deadline_ms: i64) {
     check(tasks);
@@ -480,6 +483,7 @@ fn shutdown<TT>(tasks: TT&, deadline_ms: i64) {
         slot += 1;
     }
     detail_close_all_sockets();
+    detail_proc_stop_all();
 }
 
 // The runtime clock reading at which the next timer is due, or `NO_DEADLINE`; the current time when a task is ready.

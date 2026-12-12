@@ -7,6 +7,11 @@ import src.io.source;
 import src.io.net;
 import src.sim.pipe;
 import src.sim.net;
+import src.io.arena;
+import src.proc.command;
+import src.proc.pipe;
+import src.proc.process;
+import src.sim.process;
 
 // The simulation backend and the test helpers. The backend has no operating-system calls, so it is always compiled
 // in, and a test selects it at run time with `use_sim(seed)` before `aukio::run`. Goose has no nested namespaces
@@ -32,12 +37,14 @@ struct Pair { a: aukio::TcpStream, b: aukio::TcpStream }
 // seed makes the same run, byte for byte. Cells of an earlier run stay in the application's arrays; `reset` clears
 // those as well.
 fn use_sim(seed: i64) {
+    aukio::detail_proc_reset();
     aukio::detail_real = false;
     aukio::detail_os_reset();
     aukio::detail_state_reset();
     aukio::detail_source_reset();
     aukio::detail_sim_reset();
     aukio::detail_sim_net_reset();
+    aukio::detail_children_reset();
     aukio::detail_now_ns = 0;
     aukio::detail_budget_limit = 128;
     aukio::detail_budget = 128;
@@ -47,11 +54,13 @@ fn use_sim(seed: i64) {
 // Selects the operating-system backend (the default) and starts a new world: the clock reads 0 from now on, and every
 // task, timer, wait list and source is forgotten. Call it before spawning tasks, after a test used the simulation.
 fn use_os() {
+    aukio::detail_proc_reset();
     aukio::detail_real = true;
     aukio::detail_state_reset();
     aukio::detail_source_reset();
     aukio::detail_sim_reset();
     aukio::detail_sim_net_reset();
+    aukio::detail_children_reset();
     aukio::detail_os_reset();
     aukio::detail_now_ns = 0;
     aukio::detail_budget_limit = 128;
@@ -112,10 +121,11 @@ fn read(stream: aukio::TcpStream, out: u8[:]) -> aukio::Io {
     return aukio::detail_stream_try_read(stream.source, out);
 }
 
-// The number of timers, wait entries, wait lists and streams the runtime holds. After every task has ended and every
-// stream is closed they must all be zero (N-LEAK-1).
+// The number of timers, wait entries, wait lists, streams, pipes, child records and commands the runtime holds. After
+// every task has ended, every stream and pipe is closed and every child released, they must all be zero (N-LEAK-1).
 fn held() -> i64 {
-    return aukio::detail_timer_count + aukio::detail_entry_count + aukio::detail_source_count;
+    return aukio::detail_timer_count + aukio::detail_entry_count + aukio::detail_source_count + aukio::detail_proc_count +
+           aukio::detail_cmd_count;
 }
 
 // The number of tasks that have not finished.
@@ -136,6 +146,9 @@ fn check_invariants() {
     var entries = 0;
     var unfinished = 0;
     var graces = 0;
+    // Scripted children's output and exit timers belong to no task.
+    for o in aukio::detail_sim_outs { if o.timer >= 0 { graces += 1; } }
+    for sc in aukio::detail_scripts { if sc.exit_timer >= 0 { graces += 1; } }
     for slot in aukio::detail_heads.len {
         let h = aukio::detail_heads[slot];
         if h.state == aukio::detail_FREE { continue; }

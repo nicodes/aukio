@@ -1,0 +1,54 @@
+find engine: Err.Ok 'engine'
+find nothing: Err.NotFound
+spawn nothing: Err.NotFound
+empty environment name: Err.Invalid
+extra pipe on 2: Err.Invalid
+spawn: Err.Ok pid 1000
+10 ms stdout 'ready'
+25 ms stderr 'warming up'
+40 ms stdout 'tick 1'
+90 ms stdout 'tick 2'
+90 ms exit Err.Ok 0 0
+input recorded: 'go' and a line feed, closed true
+args: 17 bytes, ended true
+stop a child that ignores terminate: -1 9 after 500 ms
+running: Err.Again
+stop a polite child: 15 after 0 ms
+exit by itself at 620 ms: 4 0
+kill after exit changes nothing: 4
+extra pipes: Err.Ok 3 Err.Ok 4
+625 ms message '{"a":1}' true
+timed out: true
+820 ms message '{"b":2}' true
+too long: Err.Invalid 'ta'
+last: Err.Ok 'il' false
+end: Err.Ok 0
+sent: 10 bytes, ending in NUL: true
+held: 0
+find engine: Err.Ok 'engine'
+find nothing: Err.NotFound
+spawn nothing: Err.NotFound
+empty environment name: Err.Invalid
+extra pipe on 2: Err.Invalid
+spawn: Err.Ok pid 1000
+10 ms stdout 'ready'
+25 ms stderr 'warming up'
+40 ms stdout 'tick 1'
+90 ms stdout 'tick 2'
+90 ms exit Err.Ok 0 0
+input recorded: 'go' and a line feed, closed true
+args: 17 bytes, ended true
+stop a child that ignores terminate: -1 9 after 500 ms
+running: Err.Again
+stop a polite child: 15 after 0 ms
+exit by itself at 620 ms: 4 0
+kill after exit changes nothing: 4
+extra pipes: Err.Ok 3 Err.Ok 4
+625 ms message '{"a":1}' true
+timed out: true
+820 ms message '{"b":2}' true
+too long: Err.Invalid 'ta'
+last: Err.Ok 'il' false
+end: Err.Ok 0
+sent: 10 bytes, ending in NUL: true
+held: 0
