@@ -675,6 +675,10 @@ fn child_side(maps: const aukio::detail_Map[:], err_fd: i32, parent: i32, path: 
         if m.child_fd > top { top = m.child_fd; }
         if m.end > top { top = m.end as i32; }
     }
+    // The exec-failure pipe moves above them too (close-on-exec still), or placing a target could overwrite it.
+    var report_fd = fcntl3(err_fd, 1030, top + 1);
+    if report_fd < 0 { report_fd = err_fd; }
+    if report_fd > top { top = report_fd; }
     var moved: i32[11] = [-1; 11];
     for k in maps.len {
         let m = maps[k];
@@ -682,11 +686,11 @@ fn child_side(maps: const aukio::detail_Map[:], err_fd: i32, parent: i32, path: 
         if m.mode == 1 { src = m.end as i32; }
         if m.mode == 0 { src = open_at(null_path, 2); }
         if src >= 0 { moved[k] = fcntl3(src, 0, top + 1); }
-        if src >= 0 && moved[k] < 0 { report(err_fd); }
+        if src >= 0 && moved[k] < 0 { report(report_fd); }
     }
     for k in maps.len {
         if moved[k] >= 0 {
-            if dup2(moved[k], maps[k].child_fd) < 0 { report(err_fd); }
+            if dup2(moved[k], maps[k].child_fd) < 0 { report(report_fd); }
         }
     }
     for k in maps.len { if moved[k] >= 0 { close(moved[k]); } }
@@ -707,7 +711,7 @@ fn child_side(maps: const aukio::detail_Map[:], err_fd: i32, parent: i32, path: 
     put64mask(mask_buf, original);
     sigprocmask(2, mask_buf, info_buf);
     signal(13, 0);
-    if dir != 0 && chdir_at(dir) < 0 { report(err_fd); }
+    if dir != 0 && chdir_at(dir) < 0 { report(report_fd); }
     for k in env_tags.len {
         let tag = env_tags[k];
         if tag == aukio::detail_TAG_CLEAR { clearenv(); }
@@ -715,7 +719,7 @@ fn child_side(maps: const aukio::detail_Map[:], err_fd: i32, parent: i32, path: 
         if tag == aukio::detail_TAG_SET { setenv_at(env_names[k], env_values[k], 1); }
     }
     execv_at(path, argv);
-    report(err_fd);
+    report(report_fd);
 }
 
 // Sends errno to the parent through the exec-failure pipe and ends the child.
