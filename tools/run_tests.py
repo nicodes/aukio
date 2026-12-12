@@ -319,9 +319,8 @@ def process_fixture():
     (root / "x.bat").write_text("@echo batch\r\n", encoding="utf-8")
 
 
-def block_close_range():
-    """Runs in the child before exec: a seccomp filter makes close_range and pidfd_open fail with ENOSYS, as on
-    kernels before 5.11 and 5.3, so the test exercises Aukio's fallbacks."""
+def block_syscalls(numbers):
+    """Runs in the child before exec: a seccomp filter makes the given system calls fail with ENOSYS."""
     import ctypes
     import struct
     arch = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}[platform.machine()]
@@ -330,8 +329,9 @@ def block_close_range():
     def op(code, k, jt=0, jf=0):
         return struct.pack("HBBI", code, jt, jf, k)
 
-    program = b"".join([op(0x20, 4), op(0x15, arch, 1, 0), op(0x06, allow),
-                        op(0x20, 0), op(0x15, 434, 2, 0), op(0x15, 436, 1, 0), op(0x06, allow), op(0x06, enosys)])
+    checks = [op(0x15, nr, len(numbers) - i, 0) for i, nr in enumerate(numbers)]
+    program = b"".join([op(0x20, 4), op(0x15, arch, 1, 0), op(0x06, allow), op(0x20, 0), *checks,
+                        op(0x06, allow), op(0x06, enosys)])
     buffer = ctypes.create_string_buffer(program)
 
     class Program(ctypes.Structure):
@@ -341,6 +341,16 @@ def block_close_range():
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(38, 1, 0, 0, 0) != 0 or libc.prctl(22, 2, ctypes.byref(fprog), 0, 0) != 0:
         raise OSError(ctypes.get_errno(), "seccomp")
+
+
+def block_close_range():
+    """close_range and pidfd_open fail, as on kernels before 5.11 and 5.3: Aukio lists /proc/self/fd instead."""
+    block_syscalls([434, 436])
+
+
+def block_close_range_and_getdents():
+    """close_range, pidfd_open and getdents64 fail: Aukio marks every number up to the descriptor limit."""
+    block_syscalls([434, 436, 217 if platform.machine() == "x86_64" else 61])
 
 
 def ignore_sigchld_and_sigpipe():
@@ -354,7 +364,8 @@ def processes():
     """Real child processes on both Goose backends: a Python child (tests/process/child.py, run by this interpreter)
     driven through pipes. The expected output is the same on every system. On Linux and macOS the program inherits a
     descriptor without close-on-exec that no child may see, and the native build runs again with SIGCHLD and SIGPIPE
-    ignored; on Linux it runs once more with close_range and pidfd_open blocked."""
+    ignored; on Linux it runs again with close_range and pidfd_open blocked, and once more with getdents64 blocked too
+    and 600 inherited descriptors."""
     want = expected_text("process.out")
     goose = goose_binary()
     child = str(ROOT / "tests" / "process" / "child.py")
@@ -392,6 +403,22 @@ def processes():
                 print(f"kernel {platform.release()} {platform.machine()}: rerun with close_range and pidfd_open blocked")
                 check_output(f"{PROCESS_PROGRAM} (native, without close_range and pidfd_open)",
                              launch([binary, *arguments], preexec=block_close_range), want)
+                # And without getdents64, with hundreds of descriptors the program inherited and no child may see.
+                many = [os.open(os.devnull, os.O_RDONLY) for _ in range(600)]
+                try:
+                    for fd in many:
+                        os.set_inheritable(fd, True)
+                    # Python cannot start without getdents64, so this run checks descriptors with /bin/sh only.
+                    run = subprocess.run([binary, *arguments], cwd=ROOT, env=dict(goose_env(), AUKIO_TEST_FDS_ONLY="1"),
+                                         capture_output=True,
+                                         text=True, timeout=TIMEOUT, pass_fds=(leaked, *many),
+                                         preexec_fn=block_close_range_and_getdents)
+                finally:
+                    for fd in many:
+                        os.close(fd)
+                check_output(f"{PROCESS_PROGRAM} (native, without close_range, pidfd_open and getdents64)", run,
+                             "descriptors the child has beyond the standard three: fds: none\n"
+                             "with an extra pipe on 5: Err.Ok fds: 5,\nheld: 0\n")
     finally:
         if leaked is not None:
             os.close(leaked)

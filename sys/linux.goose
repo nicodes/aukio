@@ -295,8 +295,10 @@ fn wait(until: i64) {
         return;
     }
     // Children without a pidfd are checked every 10 milliseconds while a task waits for one, and released children
-    // that have not ended yet are reaped as soon as they have.
-    let cap = clock_ns() + 10000000;
+    // that have not ended yet are reaped as soon as they have: every 10 milliseconds for the first second after the
+    // last release or reap, then once a second, so one that never dies does not keep the loop busy.
+    let step = if polled > 0 { 10000000 } else { orphan_interval() };
+    let cap = clock_ns() + step;
     wait_os(if until > cap { cap } else { until });
     if polled > 0 { poll_children(); }
     if orphans > 0 { reap_orphans(); }
@@ -617,8 +619,10 @@ var children: ChildRec[>..] = [];
 // Children whose exit is checked by polling, because there is no pidfd.
 var polled: i64 = 0;
 // Released children that have not been reaped yet.
-var orphans: i64     = 0;
-var info128: u8[128] = [0; 128];
+var orphans: i64 = 0;
+// When an orphan was last added or reaped.
+var orphan_change: i64     = 0;
+var info128:       u8[128] = [0; 128];
 // The SIGPIPE disposition the program started with, and a `struct sigaction` (glibc layout, 152 bytes).
 var original_sigpipe: u64     = 0;
 var act_buf:          u8[152] = [0; 152];
@@ -954,16 +958,20 @@ var child_mask: u8[128] = [0; 128];
 var child_old:  u8[128] = [0; 128];
 
 // Without `close_range` (before Linux 5.11): marks every descriptor but the targets close-on-exec, from the list in
-// /proc/self/fd read with the raw getdents64 system call into memory made before the fork, or, without /proc, one by
-// one up to the descriptor limit.
+// /proc/self/fd read with the raw getdents64 system call into memory made before the fork, or, without /proc or when
+// the listing cannot be read to its end, one by one up to the descriptor limit.
 fn cloexec_rest(targets: const u8[:], proc_path: u64, dirents: u64, limit: i64) {
     // O_RDONLY | O_DIRECTORY | O_CLOEXEC.
+    // When the listing cannot be read to its end (getdents64 fails at once or partway), the bounded loop below marks
+    // every number instead.
     let dfd = open_at(proc_path, 65536 | 524288);
     if dfd >= 0 {
         let nr: i64 = if record == 12 { 217 } else { 61 };
-        var head: u8[48] = [0; 48];
+        var head:     u8[48] = [0; 48];
+        var complete: bool   = false;
         loop {
             let n = syscall3(nr, dfd, dirents as i64, DIRENT_BUF);
+            if n == 0 { complete = true; }
             if n <= 0 { break; }
             var off: i64 = 0;
             while off < n {
@@ -986,7 +994,7 @@ fn cloexec_rest(targets: const u8[:], proc_path: u64, dirents: u64, limit: i64) 
             }
         }
         close(dfd);
-        return;
+        if complete { return; }
     }
     var fd: i64 = 3;
     while fd < limit {
@@ -1128,8 +1136,12 @@ fn proc_release(i: i64, reaped: bool) {
     } else {
         c.orphan = true;
         orphans += 1;
+        orphan_change = clock_ns();
     }
 }
+
+// How long the loop may sleep while orphans remain: 10 ms for a second after the last change, then 1 s.
+fn orphan_interval() -> i64 { return if clock_ns() - orphan_change < 1000000000 { 10000000 } else { 1000000000 }; }
 
 // Reaps the orphans that have ended.
 fn reap_orphans() {
@@ -1141,6 +1153,7 @@ fn reap_orphans() {
                 children[k].used = false;
                 children[k].orphan = false;
                 orphans -= 1;
+                orphan_change = clock_ns();
             }
         }
     }

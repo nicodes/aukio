@@ -281,8 +281,9 @@ fn wait(until: i64) {
         wait_os(until);
         return;
     }
-    // Released children that have not ended yet are reaped as soon as they have: look every 10 milliseconds.
-    let cap = clock_ns() + 10000000;
+    // Released children that have not ended yet are reaped as soon as they have: every 10 milliseconds for the first
+    // second after the last release or reap, then once a second, so one that never dies does not keep the loop busy.
+    let cap = clock_ns() + orphan_interval();
     wait_os(if until > cap { cap } else { until });
     reap_orphans();
 }
@@ -609,6 +610,8 @@ struct ChildRec {
 }
 // Released children that have not been reaped yet.
 var orphans: i64 = 0;
+// When an orphan was last added or reaped.
+var orphan_change: i64 = 0;
 // The SIGPIPE disposition the program started with.
 var original_sigpipe: u64           = 0;
 var children:         ChildRec[>..] = [];
@@ -975,8 +978,12 @@ fn proc_release(i: i64, reaped: bool) {
     } else {
         c.orphan = true;
         orphans += 1;
+        orphan_change = clock_ns();
     }
 }
+
+// How long the loop may sleep while orphans remain: 10 ms for a second after the last change, then 1 s.
+fn orphan_interval() -> i64 { return if clock_ns() - orphan_change < 1000000000 { 10000000 } else { 1000000000 }; }
 
 // Reaps the orphans that have ended.
 fn reap_orphans() {
@@ -988,6 +995,7 @@ fn reap_orphans() {
                 children[k].used = false;
                 children[k].orphan = false;
                 orphans -= 1;
+                orphan_change = clock_ns();
             }
         }
     }

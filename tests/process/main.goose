@@ -512,6 +512,25 @@ coro fn descriptors() yield aukio::Waits resume aukio::Event {
     print("with an extra pipe on 5: ", x.err, " ", line_buf(43)[..max(m, 0)]);
 }
 
+// The same check with /bin/sh scanning descriptor numbers (no directory listing), for a run where getdents64 fails
+// and Python cannot start.
+fn shell_fds(cmd: aukio::Command) {
+    aukio::arg(cmd, "-c");
+    aukio::arg(cmd, "i=3; s=''; while [ $i -lt 1024 ]; do [ -e /proc/self/fd/$i ] && s=\"$s$i,\"; i=$((i+1)); done; echo \"fds: ${s:-none}\"");
+}
+
+coro fn descriptors_by_shell() yield aukio::Waits resume aukio::Event {
+    let a = aukio::command("/bin/sh");
+    shell_fds(a);
+    let n = run_line(a, 42);
+    print("descriptors the child has beyond the standard three: ", line_buf(42)[..max(n, 0)]);
+    let b = aukio::command("/bin/sh");
+    shell_fds(b);
+    let x = aukio::extra_pipe(b, 5, aukio::Flow.FromChild);
+    let m = run_line(b, 43);
+    print("with an extra pipe on 5: ", x.err, " ", line_buf(43)[..max(m, 0)]);
+}
+
 var stress_results: i64 = 0;
 
 var reader_started: bool = false;
@@ -674,6 +693,7 @@ root struct Tasks {
     many_children: aukio::Cell<one_of_many>[>..]                  = [],
     supervisors:   aukio::Cell<supervisor_that_is_cancelled>[>..] = [],
     left:          aukio::Cell<left_running>[>..]                 = [],
+    shell:         aukio::Cell<descriptors_by_shell>[>..]         = [],
     readers:       aukio::Cell<stress_reader>[>..]                = [],
 }
 var tasks: Tasks = Tasks { .. };
@@ -684,6 +704,13 @@ fn main() {
     python.append(values[1]);
     script.append(values[2]);
     fixture.append(values[3]);
+    var only: u8[>..] = [];
+    if env("AUKIO_TEST_FDS_ONLY", only) {
+        aukio::spawn_detached(tasks, descriptors_by_shell {});
+        aukio::run(tasks);
+        print("held: ", aukio_testing::held());
+        return;
+    }
     aukio::spawn_detached(tasks, run_all {});
     aukio::run(tasks);
     print("held after the run: ", aukio_testing::held());
