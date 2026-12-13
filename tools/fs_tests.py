@@ -740,15 +740,17 @@ def namespace_root(tool):
     if len(tool.command) != 1 or not shutil.which("setpriv"):
         print("ok fs: path_owner in a user namespace skipped (no native build or no setpriv)")
         return
-    # Everything under a 0755 folder in /tmp, so that the namespace's other users can reach the tool.
+    # Everything under a folder in /tmp that the namespace's users can reach.
     stage = Path(tempfile.mkdtemp(prefix="aukio-nsroot-", dir="/tmp"))
-    os.chmod(stage, 0o755)
+    # Writable by the namespace's root, which may be a host user other than the caller (a namespace made by sudo).
+    os.chmod(stage, 0o777)
     try:
         binary = stage / "fs"
         shutil.copy2(tool.command[0], binary)
         os.chmod(binary, 0o755)
         folder = stage / "theirs"
-        as_inner = lambda uid: f"setpriv --reuid={uid} --regid={uid} --clear-groups"
+        # Groups kept: a namespace made by root forbids setgroups.
+        as_inner = lambda uid: f"setpriv --reuid={uid} --regid={uid} --keep-groups"
         script = (f"{as_inner(0)} sh -c \"mkdir -m 755 '{folder}' && touch '{folder}/f' && chmod 644 '{folder}/f'\" && "
                   f"{as_inner(0)} '{binary}' owner '{folder}' && "
                   f"{as_inner(1000)} '{binary}' owner '{folder}' && {as_inner(1000)} '{binary}' owner '{folder}/f' && "
