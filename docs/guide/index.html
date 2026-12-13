@@ -615,10 +615,10 @@ if r.failed > 0 { print("left: ", failure[..r.failure_n], " ", r.err, " stopped:
   <pre tabindex="0"><code>let o = aukio::path_owner(cache_path);
 if o.err != aukio::Err.Ok { return; }
 match o.owner {
-    aukio::Owner.Private => {}                       // yours, and no one else may change it
-    aukio::Owner.Shared => { refuse("others can write to it: chmod go-w it"); }
-    aukio::Owner.Other => { refuse("it belongs to another user"); }
-    aukio::Owner.Unknown => { log("could not establish that the folder is private"); }  // or refuse
+    Private => {},                                   // yours, and no one else may change it
+    Shared => { refuse("others can write to it: chmod go-w it"); },
+    Other => { refuse("it belongs to another user"); },
+    Unknown => { log("could not establish that the folder is private"); },  // or refuse
 }</code></pre>
   <p>It answers for that entry only. Whoever may write to its parent folder can still rename it away. So walk down to the folder you will use:</p>
   <ul>
@@ -698,7 +698,7 @@ aukio::close_folder(opened.folder);
       <ul>
         <li>It does the same with <code>getattrlistbulk</code> for listings, and <code>getattrlistat</code> and <code>fgetattrlist</code> for kinds, owners, devices, file ids and mount status. A mount point or an automount trigger is never entered.</li>
         <li>When the umask took the owner's own read or search bit, <code>create_private_dir</code> sets 0700 by path with <code>fchmodat(AT_SYMLINK_NOFOLLOW)</code> before it can open the folder. In a parent others can write, an attacker could swap the entry in that moment for one of yours, which would then get mode 0700.</li>
-        <li><code>path_owner</code> reads type, owner, mode and file id with one <code>getattrlistat(FSOPT_NOFOLLOW)</code> (macOS has no <code>O_PATH</code>, and opening the entry would need permission on it), then the volume's type and flags with <code>statfs</code>, whose file-system id must be the entry's device, then the extended access list with <code>acl_get_link_np</code> in its text form, then the file id again: a path that named something else meanwhile is <code>Unknown</code>. <code>read_folder</code> is one <code>getattrlistbulk</code> of 4 KiB.</li>
+        <li><code>path_owner</code> reads type, owner, mode and file id with one <code>getattrlistat(FSOPT_NOFOLLOW)</code> (macOS has no <code>O_PATH</code>, and opening the entry would need permission on it), then the volume's type and flags with <code>statfs</code>, whose file-system id must be the one <code>getattrlistat</code> gave for the entry (<code>ATTR_CMN_FSID</code>), then the extended access list with <code>acl_get_link_np</code> in its text form, then the file id again: a path that named something else meanwhile is <code>Unknown</code>. <code>read_folder</code> is one <code>getattrlistbulk</code> of 4 KiB.</li>
       </ul>
     </li>
     <li><strong>Windows:</strong>
