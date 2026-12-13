@@ -733,9 +733,10 @@ def linux_owners(tool, tree, made, owner):
     namespace_root(tool)
 
 
-# Run as root: `python3 -c NS_ENTER UID COMMAND...` runs COMMAND in a new user namespace whose 0 to 1000 are host
-# 100000 to 101000, as inner UID. The parent, root outside, writes the maps; the child, with every capability inside,
-# then takes the uid. No single quotes, so that it can be quoted for a shell.
+# Run as root: `python3 -c NS_ENTER UID PROGRAM ARGUMENTS...` runs PROGRAM (an absolute path: the Python library may not
+# be readable to the inner user, so nothing is looked up after the change) in a new user namespace whose 0 to 1000 are
+# host 100000 to 101000, as inner UID. The parent, root outside, writes the maps; the child, with every capability
+# inside, then takes the uid. No single quotes, so that it can be quoted for a shell.
 NS_ENTER = ("import os, sys\n"
             "r, w = os.pipe()\n"
             "pid = os.fork()\n"
@@ -747,7 +748,7 @@ NS_ENTER = ("import os, sys\n"
             "    os.setgroups([])\n"
             "    os.setresgid(uid, uid, uid)\n"
             "    os.setresuid(uid, uid, uid)\n"
-            "    os.execvp(sys.argv[2], sys.argv[2:])\n"
+            "    os.execv(sys.argv[2], sys.argv[2:])\n"
             "os.close(r)\n"
             "import time\n"
             "while os.readlink(f\"/proc/{pid}/ns/user\") == os.readlink(\"/proc/self/ns/user\"):\n"
@@ -789,7 +790,7 @@ def namespace_root(tool):
             how = "unshare"
             done = subprocess.run(["unshare", "--map-root-user", "--map-auto", "sh", "-c", script], capture_output=True,
                                   text=True)
-        elif (tried := subprocess.run(["sudo", "-n", sys.executable, "-I", "-c", NS_ENTER, "0", "true"],
+        elif (tried := subprocess.run(["sudo", "-n", sys.executable, "-I", "-c", NS_ENTER, "0", "/bin/true"],
                                       capture_output=True, text=True)).returncode == 0:
             # Made by root: inner 0 to 1000 are host 100000 to 101000, none of them root. (unshare's own --map-users
             # goes through newuidmap, which allows root no range without a subuid entry.) Host root makes the folder
