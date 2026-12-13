@@ -83,6 +83,7 @@ extern "aukio_libc" {
     fn openat3(dirfd: i32, name: const u8&, flags: i32) -> i32 = "openat";
     fn unlinkat(dirfd: i32, name: const u8&, flags: i32) -> i32;
     fn mkdir(path: const u8&, mode: u16) -> i32;
+    fn readlink(path: const u8&, buf: u8[4097]&, size: u64) -> i64;
     fn fchmod(fd: i32, mode: u16) -> i32;
     fn fchmodat(dirfd: i32, path: const u8&, mode: u16, flags: i32) -> i32;
     fn flock(fd: i32, op: i32) -> i32;
@@ -1127,12 +1128,13 @@ fn fs_kind(path: const u8[:]) -> i64 {
     return kind_of(attr_type());
 }
 
-// Who may change what is at `path` (`aukio::path_owner`): the kind code times 16 plus the ownership code (0 private,
-// 1 shared, 2 another owner, 3 unknown), 0 when nothing is there (ENOENT, ENOTDIR), or the failure. The owner and mode
-// come from one `getattrlistat` that does not follow a link (macOS has no O_PATH, and opening the entry would need
-// permission on it); for an entry of the user's with no group or other write bit the extended access list is read too
-// (`acl_get_link_np`, not following a link) and judged by `aukio::detail_acl_text`. The device and file id are read
-// again afterwards: a path that names something else by then is unknown.
+// Who may change what is at `path` (`aukio::path_owner`): the kind code times 16 plus the ownership code (0 private, 1
+// shared, 2 another owner, 3 unknown, 4 root's, 5 root's and shared), plus 8 for a folder with S_ISVTX, 0 when nothing
+// is there (ENOENT, ENOTDIR), or the failure. The owner and mode come from one `getattrlistat` that does not follow a
+// link (macOS has no O_PATH, and opening the entry would need permission on it); for an entry of the user's or root's
+// with no group or other write bit the extended access list is read too (`acl_get_link_np`, not following a link) and
+// judged by `aukio::detail_acl_text`. The device and file id are read again afterwards: a path that names something
+// else by then is unknown.
 fn fs_owner(path: const u8[:]) -> i64 {
     if !cstr(path) { return failure(63); }
     // ATTR_CMN_DEVID, ATTR_CMN_FSID, ATTR_CMN_OBJTYPE, ATTR_CMN_OWNERID, ATTR_CMN_ACCESSMASK, ATTR_CMN_FILEID: device
@@ -1150,9 +1152,12 @@ fn fs_owner(path: const u8[:]) -> i64 {
     let fsid = attr_u64(8);
     let file = attr_u64(28);
     if kind == 3 || !local_fs(fsid) { return kind * 16 + aukio::detail_OWN_UNKNOWN; }
-    if uid != geteuid() { return kind * 16 + aukio::detail_OWN_OTHER; }
-    // S_IWGRP | S_IWOTH.
-    if mode & 18 != 0 { return kind * 16 + aukio::detail_OWN_SHARED; }
+    let me = uid == geteuid();
+    if !me && uid != 0 { return kind * 16 + aukio::detail_OWN_OTHER; }
+    // S_ISVTX on a folder: only an entry's owner, the folder's owner and root may remove or rename it.
+    let sticky = if kind == 2 && mode & 512 != 0 { aukio::detail_OWN_STICKY } else { 0 };
+    // The same test for the caller's own and for root's. S_IWGRP | S_IWOTH.
+    if mode & 18 != 0 { return kind * 16 + sticky + (if me { aukio::detail_OWN_SHARED } else { aukio::detail_OWN_SYSTEM_SHARED }); }
     var own = aukio::detail_OWN_PRIVATE;
     // ACL_TYPE_EXTENDED.
     let acl = acl_get_link_np(name_buf[0], 256);
@@ -1177,7 +1182,8 @@ fn fs_owner(path: const u8[:]) -> i64 {
     if getattrlistat(AT_FDCWD, name_buf[0], attr_owner, attr_buf, 64, 1) < 0 || attr_u32(4) != dev || attr_u64(28) != file {
         own = aukio::detail_OWN_UNKNOWN;
     }
-    return kind * 16 + own;
+    if !me { own = aukio::detail_system(own); }
+    return kind * 16 + own + (if own == aukio::detail_OWN_UNKNOWN { 0 } else { sticky });
 }
 
 var statfs_buf: u8[2176] = [0; 2176];
@@ -1201,6 +1207,25 @@ fn local_fs(fsid: u64) -> bool {
     var e = 72;
     while e < 88 && statfs_buf[e] != 0 { e += 1; }
     return aukio::detail_mac_fs_local(statfs_buf[72..e], flags);
+}
+
+var link_buf: u8[4097] = [0; 4097];
+
+// The target of the link at `path` (`aukio::read_link`), appended to `out`: 0, NOT_LINK (EINVAL: not a link), GONE
+// (ENOENT, ENOTDIR), LINK_UNSUP when it fills the whole buffer (`readlink` cuts a longer target short without saying
+// so, and a target of LINK_MAX + 1 bytes or more is not reported), or the failure.
+fn fs_read_link(path: const u8[:], out: u8[>..]&) -> i64 {
+    if !cstr(path) { return failure(63); }
+    let n = readlink(name_buf[0], link_buf, 4097);
+    if n < 0 {
+        let e = errno();
+        if e == 22 { return aukio::detail_FS_NOT_LINK; }
+        if e == 2 || e == 20 { return aukio::detail_FS_GONE; }
+        return failure(e);
+    }
+    if n >= 4097 { return aukio::detail_FS_LINK_UNSUP; }
+    out.append(link_buf[..n]);
+    return 0;
 }
 
 // Opens the folder at `path` for listing (O_DIRECTORY | O_NOFOLLOW, so a link is refused): the descriptor, NOT_FOLDER

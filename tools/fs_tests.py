@@ -224,6 +224,8 @@ def run(tool, base):
     print("ok fs: create_private_dir")
     forms(tool, base, victim)
     owners(tool, base, victim)
+    system_folders(tool)
+    read_links(tool, base)
     listing(tool, base, victim)
     swapped_private(tool, base)
 
@@ -362,7 +364,7 @@ def forms(tool, base, victim):
     for sep in seps:
         p = f"{at}{sep}"
         assert tool("kind", p) == "kind: Err.Ok PathKind.Link", (p, tool("kind", p))
-        assert tool("owner", p) == "owner: Err.Ok PathKind.Link Owner.Unknown", (p, tool("owner", p))
+        assert tool("owner", p) == "owner: Err.Ok PathKind.Link Owner.Unknown false", (p, tool("owner", p))
         assert tool("list", p) == "list: Err.Invalid", (p, tool("list", p))
         assert tool("private", p).startswith("private: false true "), (p, tool("private", p))
         line = tool("trylock", p)
@@ -371,7 +373,7 @@ def forms(tool, base, victim):
     for tail in tails:
         p = f"{at}{tail}"
         assert tool("kind", p) == "kind: Err.Invalid PathKind.Missing", (p, tool("kind", p))
-        assert tool("owner", p) == "owner: Err.Invalid PathKind.Missing Owner.Unknown", (p, tool("owner", p))
+        assert tool("owner", p) == "owner: Err.Invalid PathKind.Missing Owner.Unknown false", (p, tool("owner", p))
         assert tool("list", p) == "list: Err.Invalid", (p, tool("list", p))
         assert tool("private", p) == "private: false false Err.Invalid", (p, tool("private", p))
         assert tool("trylock", p) == "trylock: Err.Invalid", (p, tool("trylock", p))
@@ -420,8 +422,8 @@ def owners(tool, base, victim):
         os.mkfifo(tree / "fifo", 0o600)
         assert owner(tree / "fifo") == ("Other", "Private")
         if os.geteuid() != 0:
-            assert owner(Path("/")) == ("Folder", "Other"), (owner(Path("/")), volume(Path("/")))
-            print("ok fs: path_owner: the system's own folder is another owner's")
+            assert owner(Path("/")) == ("Folder", "System"), (owner(Path("/")), volume(Path("/")))
+            print("ok fs: path_owner: the root folder is the system's")
         if sys.platform == "darwin":
             # Extended access lists: an `allow` entry that writes for everyone shares it; a `deny` entry does not.
             os.chmod(made, 0o700)
@@ -477,7 +479,7 @@ def owners(tool, base, victim):
                 subprocess.run([*how, undo], check=True)
             print(f"ok fs: path_owner: another user's folder and file are another owner's (made with {how[0]})")
     else:
-        assert owner(Path(os.environ.get("SystemRoot", "C:\\Windows"))) == ("Folder", "Other")
+        assert owner(Path(os.environ.get("SystemRoot", "C:\\Windows"))) == ("Folder", "System")
         grant = lambda path, *rights: subprocess.run(["icacls", str(path), "/grant", *rights], check=True,
                                                      capture_output=True)
         grant(made, "*S-1-1-0:(R)")
@@ -497,6 +499,127 @@ def owners(tool, base, victim):
         print("ok fs: path_owner reads Windows owners and access lists")
     fresh(base, "owners")
     print("ok fs: path_owner")
+
+
+def owner_line(tool, path):
+    """`path_owner` of `path` as (kind, owner, sticky), or the whole line when it failed."""
+    line = tool("owner", path)
+    if not line.startswith("owner: Err.Ok "):
+        return line
+    kind, who, sticky = line.split()[2:5]
+    return kind.split(".")[1], who.split(".")[1], sticky == "true"
+
+
+def system_folders(tool):
+    """`path_owner` of the folders every machine has, printed whatever they report so a runner's answer can be read
+    from the log, and checked against what each system sets up: the root and the folders for everyone are the
+    system's, those anyone may add to are shared and sticky, the user's own are private."""
+    S, SS, P, L = ("Folder", "System"), ("Folder", "SystemShared"), ("Folder", "Private"), ("Link", "Unknown")
+    if WINDOWS:
+        drive = os.environ.get("SystemDrive", "C:") + "\\"
+        root = os.environ.get("SystemRoot", "C:\\Windows")
+        want = [
+            (drive, SS, True), (os.path.join(drive, "Users"), S, None), (os.environ["USERPROFILE"], None, None),
+            (os.environ["TEMP"], P, None), (os.environ["LOCALAPPDATA"], P, None),
+            (os.environ.get("ProgramData", drive + "ProgramData"), SS, True), (os.path.join(root, "Temp"), SS, True),
+            (root, S, None),
+        ]
+    elif sys.platform == "darwin":
+        want = [
+            ("/", S, False), ("/tmp", L, False), ("/private/tmp", SS, True), ("/var", L, False),
+            ("/private/var", S, False), ("/var/tmp", SS, True), ("/private/var/tmp", SS, True), ("/Users", S, False),
+            (str(Path.home()), P, False),
+        ]
+    else:
+        want = [("/", S, False), ("/tmp", SS, True), ("/var/tmp", SS, True), ("/home", S, False),
+                (str(Path.home()), P, False)]
+    wrong = []
+    for path, who, sticky in want:
+        got = owner_line(tool, path)
+        print(f"fs: path_owner {path}: {got}")
+        if isinstance(got, str):
+            wrong.append((path, got))
+        elif (who is not None and got[:2] != who) or (sticky is not None and got[2] != sticky):
+            wrong.append((path, got, who, sticky))
+    if WINDOWS:
+        # The user's profile: theirs, or the system's where the system owns it (it must not be anyone else's).
+        got = owner_line(tool, os.environ["USERPROFILE"])
+        if isinstance(got, str) or got[:2] not in (P, S):
+            wrong.append((os.environ["USERPROFILE"], got))
+        for path in (drive, os.path.join(root, "Temp")):
+            listed = subprocess.run(["icacls", path], capture_output=True, text=True).stdout
+            print(f"fs: icacls {path}:\n{listed}")
+    else:
+        for path in ("/", "/tmp", "/var/tmp", str(Path.home())):
+            print(f"fs: ls -ld{'e' if sys.platform == 'darwin' else ''} {path}: " + subprocess.run(
+                ["ls", "-lde" if sys.platform == "darwin" else "-ld", path], capture_output=True, text=True).stdout.strip())
+    assert not wrong, wrong
+    print("ok fs: path_owner of the system's folders, the shared sticky ones and the user's own")
+
+
+def read_links(tool, base):
+    """`read_link`: one link read as stored, relative or absolute, dangling or to another link, through the path rule;
+    files, folders and nothing refused; on Windows junctions too, and other reparse points unsupported."""
+    tree = fresh(base, "links")
+    tree.mkdir()
+    (tree / "file").write_text("x")
+    (tree / "folder").mkdir()
+
+    def read(path):
+        line = tool("read-link", path)
+        head, n, hexed = (line.split(" ") + ["", ""])[:4][1:4]
+        return head, bytes.fromhex(hexed).decode("utf-8") if hexed else ""
+
+    assert read(tree / "file") == ("Err.Invalid", ""), read(tree / "file")
+    assert read(tree / "folder") == ("Err.Invalid", ""), read(tree / "folder")
+    assert read(tree / "missing") == ("Err.NotFound", ""), read(tree / "missing")
+    assert read(tree / "file" / "below") == ("Err.NotFound", ""), read(tree / "file" / "below")
+    assert read(f"{tree}{os.sep}.") == ("Err.Invalid", "")
+    sep = "\\" if WINDOWS else "/"
+    cases = {"relative": f"folder{sep}x", "dangling": "nothing here", "absolute": str(tree / "folder"),
+             "to a link": "relative", "non-ASCII": "d\u00e9j\u00e0 \U0001f600"}
+    made = []
+    for name, target in cases.items():
+        try:
+            os.symlink(target, tree / name, target_is_directory=name != "dangling")
+            made.append(name)
+        except OSError as e:
+            print(f"fs: read_link: symbolic link {name} not made ({e})")
+    for name in made:
+        assert read(tree / name) == ("Err.Ok", cases[name]), (name, read(tree / name))
+        assert read(f"{tree / name}{sep}") == ("Err.Ok", cases[name]), name
+    if not WINDOWS:
+        longest = "x" * (4095 if sys.platform.startswith("linux") else 1023)
+        os.symlink(longest, tree / "longest")
+        assert read(tree / "longest") == ("Err.Ok", longest)
+        if sys.platform == "darwin":
+            assert read("/tmp") == ("Err.Ok", "private/tmp"), read("/tmp")
+            assert read("/var") == ("Err.Ok", "private/var"), read("/var")
+            print("fs: read_link /tmp and /var: private/tmp, private/var")
+    else:
+        import _winapi
+        _winapi.CreateJunction(str(tree / "folder"), str(tree / "junction"))
+        assert read(tree / "junction") == ("Err.Ok", str(tree / "folder")), read(tree / "junction")
+        # A target longer than LINK_MAX bytes (4,200 in UTF-8, 2,100 characters) is refused, never cut.
+        try:
+            os.symlink("\u00e9" * 2100, tree / "too long")
+            assert read(tree / "too long") == ("Err.Unsupported", ""), read(tree / "too long")
+            print("fs: read_link: a target over LINK_MAX bytes is Err.Unsupported")
+        except OSError as e:
+            print(f"fs: read_link: the over-long link not made ({e})")
+        # App execution aliases are reparse points of another kind.
+        apps = Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "WindowsApps"
+        try:
+            alias = next((p for p in apps.glob("*.exe")), None) if apps.is_dir() else None
+        except OSError:
+            alias = None
+        if alias is not None:
+            assert read(alias)[0] == "Err.Unsupported", (alias, read(alias))
+            print(f"fs: read_link: an app execution alias ({alias.name}) is Err.Unsupported")
+        else:
+            print("fs: read_link: no app execution alias on this machine")
+    fresh(base, "links")
+    print(f"ok fs: read_link ({len(made)} symbolic links{', a junction' if WINDOWS else ''})")
 
 
 def volume(path):
@@ -546,8 +669,8 @@ def linux_owners(tool, tree, made, owner):
     # File systems whose owners and modes are made up: through the test hook (NFS, CIFS, 9p as WSL's drvfs, vfat,
     # FUSE), then a real one where there is one.
     for magic in (0x6969, 0xFF534D42, 0x01021997, 0x4D44, 0x65735546, 0x794C7630):
-        assert tool("owner-as", made, magic) == "owner: Err.Ok PathKind.Folder Owner.Unknown", hex(magic)
-    assert tool("owner-as", made, 0xEF53) == "owner: Err.Ok PathKind.Folder Owner.Private"
+        assert tool("owner-as", made, magic) == "owner: Err.Ok PathKind.Folder Owner.Unknown false", hex(magic)
+    assert tool("owner-as", made, 0xEF53) == "owner: Err.Ok PathKind.Folder Owner.Private false"
     print("ok fs: path_owner: Unknown on file systems with made-up owners, and on overlayfs (by type)")
     drive = Path("/mnt/c")
     if (drive / "Windows").is_dir():
@@ -574,7 +697,7 @@ def linux_owners(tool, tree, made, owner):
     if len(tool.command) == 1 and subprocess.run(["unshare", "-U", "true"], capture_output=True).returncode == 0:
         line = subprocess.run(["unshare", "-U", tool.command[0], "owner", str(made)], capture_output=True,
                               text=True).stdout.strip()
-        assert line == "owner: Err.Ok PathKind.Folder Owner.Unknown", line
+        assert line == "owner: Err.Ok PathKind.Folder Owner.Unknown false", line
         print("ok fs: path_owner: Unknown in an unmapped user namespace")
     else:
         print("ok fs: path_owner: unmapped user namespace skipped (no native build or no unshare -U)")
@@ -623,9 +746,9 @@ def mounted_owners(tool, tree):
     lines = dict(l.split(" ", 1) for l in done.stdout.splitlines() if " " in l)
     try:
         assert done.returncode == 0, (done.stdout, done.stderr)
-        assert lines.get("overlay") == "owner: Err.Ok PathKind.File Owner.Unknown", lines
-        assert lines.get("real-proc") == "owner: Err.Ok PathKind.Folder Owner.Shared", lines
-        assert lines.get("fake-proc") == "owner: Err.Ok PathKind.Folder Owner.Unknown", lines
+        assert lines.get("overlay") == "owner: Err.Ok PathKind.File Owner.Unknown false", lines
+        assert lines.get("real-proc") == "owner: Err.Ok PathKind.Folder Owner.Shared false", lines
+        assert lines.get("fake-proc") == "owner: Err.Ok PathKind.Folder Owner.Unknown false", lines
     finally:
         os.chmod(base / "acl", 0o700)
         if how[0] == "sudo":

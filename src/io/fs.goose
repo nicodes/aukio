@@ -2,8 +2,8 @@ namespace aukio;
 import src.types.types;
 
 // File-system primitives that are safe against links (3.18): the kind of a path without following it, who may change
-// it, a private folder, a bounded listing of a folder, the removal of a tree that never follows a link, and a file
-// lock the system releases when its holder dies.
+// it, the target of a link without following it, a private folder, a bounded listing of a folder, the removal of a
+// tree that never follows a link, and a file lock the system releases when its holder dies.
 // They are plain blocking calls: they work with or without a task table, and under the simulation backend they touch
 // the real file system. The walk of `remove_tree` is here, once for every system, on top of a few backend calls that
 // work relative to open folders (`aukio_sys::fs_*`); names stay in the backend's own encoding (bytes on Linux and
@@ -80,6 +80,12 @@ let detail_FS_OTHER_DEVICE: i64 = -4;
 let detail_FS_IS_FOLDER:    i64 = -5;
 // `fs_lock` found the path naming another file than the one it locked, every time it tried.
 let detail_FS_NOT_SAME: i64 = -6;
+// `fs_read_link` found no link at the path, or a link whose target it cannot report whole.
+let detail_FS_NOT_LINK:   i64 = -7;
+let detail_FS_LINK_UNSUP: i64 = -8;
+
+// The longest link target `aukio::read_link` reports, in bytes (UTF-8 on Windows).
+let LINK_MAX: i64 = 4096;
 
 // The live locks: pairs of descriptor and taking number. A lock is released only through an entry here, so releasing a
 // copy twice, or a copy of a lock that is gone, never closes a descriptor that now belongs to something else. The
@@ -262,18 +268,44 @@ enum Owner {
     // a file system whose owners and modes are not its own (network, Windows or FAT drives, FUSE), or a process whose
     // user the system cannot name (an unmapped user namespace).
     Unknown,
+    // The system owns it (root on Linux and macOS; SYSTEM, the Administrators group or TrustedInstaller on Windows) and
+    // no one else may write to it, by the same test as `Private` (since 0.9.0; before, `Other`).
+    System,
+    // The system owns it, but someone else may write to it, or change, delete or rename what is in it (`/tmp`; since
+    // 0.9.0; before, `Other`). `OwnerInfo.sticky` says whether others may only add to such a folder.
+    SystemShared,
 }
 
 // The result of `aukio::path_owner`: `err` is `Err.Ok` unless the path could not be looked at; then `kind` is what is
-// there (as `aukio::path_kind` says) and `owner` who may change it, `Owner.Unknown` when nothing is there.
-struct OwnerInfo { err: Err, kind: PathKind, owner: Owner }
+// there (as `aukio::path_kind` says) and `owner` who may change it, `Owner.Unknown` when nothing is there. `sticky` is
+// true only for a folder shown to let others add entries but not remove or rename those of anyone else (see
+// `aukio::path_owner`); never when `owner` is `Other` (an owner may remove anything in a folder of theirs) or `Unknown`;
+// false whenever it cannot be shown.
+struct OwnerInfo { err: Err, kind: PathKind, owner: Owner, sticky: bool = false }
 
-// Whether `path` is the calling user's own and no one else may write to it, without following a link at the path
+// Who owns `path` and whether anyone else may write to it, without following a link at the path
 // (links in its parent folders are followed, as with any path; the path forms are those of `aukio::detail_fs_form`). It
 // answers for the entry itself only: someone who may write to a parent folder can still rename it away and put
 // something else there, so a caller that must trust a whole path checks each folder on the way down from one it trusts.
 // `Private` is a snapshot of the owner, mode and access list at the time of the call: another process may change them
 // right after, and a process that opened a file for writing while it was writable keeps that access.
+//
+// `System` and `SystemShared` are the same test for an entry the system owns (uid 0 on Linux and macOS; SYSTEM, the
+// Administrators group or TrustedInstaller on Windows) in place of the caller: `System` when no one but the system and
+// the caller may write to it, `SystemShared` when someone else may. Any other owner is `Other`, whatever the
+// permissions. When the caller is root, root's entries are the caller's: `Private` or `Shared`.
+//
+// `sticky` says whether a folder whose owner is the caller or the system lets anyone else at most add entries to it,
+// not remove or rename those of others: on Linux and macOS when the folder has the sticky bit (S_ISVTX, as on `/tmp`:
+// only an entry's owner, the folder's owner and root may then remove or rename it); on Windows when every allowing
+// entry of its access list that applies to the folder itself (not one for new children only) and names anyone but the
+// caller and the system grants nothing beyond listing it, adding a file or subfolder, traversing it, reading or writing
+// its attributes and extended attributes, and reading its permissions (`C:\`, `C:\ProgramData` and `C:\Windows\Temp`
+// are sticky so): FILE_DELETE_CHILD, DELETE, WRITE_DAC, WRITE_OWNER, ACCESS_SYSTEM_SECURITY, MAXIMUM_ALLOWED,
+// GENERIC_WRITE, GENERIC_ALL or any other right, a missing list, an allowing entry of a kind this call does not read,
+// or a list it cannot read make it not sticky. A Windows folder that no one else may write to at all is sticky too.
+// Others may still remove an entry of a sticky folder that itself lets them (its own access list on Windows), which its
+// own `path_owner` shows. `sticky` is false for files, links, `Other` and `Unknown`.
 //
 // A folder is not private when what is created in it would not be: an access-list entry that only passes on to new
 // children and lets anyone else write (a Linux default access list, an inheritable `allow` entry on macOS or Windows)
@@ -289,8 +321,8 @@ struct OwnerInfo { err: Err, kind: PathKind, owner: Owner }
 // descriptor): network file systems (NFS, CIFS), the Windows drives of WSL (`/mnt/c`), FAT, exFAT and NTFS drives and
 // FUSE file systems report owners and modes that the server or the mount options make up, so a home folder on NFS is
 // `Unknown`. So is overlayfs, whose lower layers may be any of those (inside a container whose root is an overlay,
-// paths there are `Unknown`; keep what must be checked on a volume of a listed type). It is `Unknown` too when the effective user is
-// the overflow user (/proc/sys/kernel/overflowuid, which an unmapped user namespace runs as). On macOS, which has no
+// paths there are `Unknown`; keep what must be checked on a volume of a listed type). It is `Unknown` too when the
+// effective user is the overflow user (/proc/sys/kernel/overflowuid, which an unmapped user namespace runs as). On macOS, which has no
 // O_PATH, the owner and mode come from one `getattrlistat` that does not follow a link, and the extended access list
 // (`acl_get_link_np`) is read too: an `allow` entry that grants anyone but the caller any right other than reading,
 // listing, searching or executing makes it `Shared` (`deny` entries, such as the `everyone deny delete` of a home
@@ -298,9 +330,10 @@ struct OwnerInfo { err: Err, kind: PathKind, owner: Owner }
 // `Unknown` on a volume mounted to ignore ownership or of a type other than apfs or hfs (`statfs`). On Windows the
 // entry is opened without following a reparse point and its owner and access list are read (`GetSecurityInfo`):
 // `Other` unless the owner is the user of the process's token or its default owner (the Administrators group for an
-// elevated administrator); `Shared` when the list is missing (anyone may do anything) or an allowing entry grants a
-// right to write, append, delete, change attributes or permissions, or take ownership to anyone but the owner, the
-// token's user, SYSTEM, the Administrators group, OWNER RIGHTS or, in an entry for new children only, CREATOR OWNER
+// elevated administrator), or the system; `Shared` when the list is missing (anyone may do anything) or an allowing
+// entry grants a right to write, append, delete, change attributes or permissions, or take ownership to anyone but the
+// token's user and default owner, SYSTEM, the Administrators group, TrustedInstaller, OWNER RIGHTS or, in an entry for
+// new children only, CREATOR OWNER
 // (administrators and SYSTEM can take anything on Windows, as root can elsewhere); `Unknown` when the list holds an
 // allowing entry of a kind this call does not read, or the volume keeps no access lists (FAT, exFAT). A link (on
 // Windows any reparse point) is reported as `PathKind.Link` with `Owner.Unknown`.
@@ -314,27 +347,155 @@ fn aukio::path_owner(path: const u8[:]) -> aukio::OwnerInfo {
     }
     let r = aukio_sys::fs_owner(p[..]);
     if r < 0 { return aukio::OwnerInfo { detail_fs_err(r), aukio::PathKind.Missing, aukio::Owner.Unknown }; }
+    return aukio::detail_owner_info(r);
+}
+
+// Reads the target of the link at `path` into `out` (appended), without following anything: one link, as stored,
+// which may be relative to the folder the link is in, may name another link, or may name nothing at all. The path forms
+// are those of `aukio::detail_fs_form`, so `link/` is the link itself; links in its parent folders are followed, as
+// with any path. `Err.NotFound` when nothing is at the path, `Err.Invalid` when what is there is not a link (or the
+// path is not a valid one), `Err.Unsupported` when it is a link whose target this call cannot report whole: longer than
+// `aukio::LINK_MAX` bytes (never cut short), or on Windows a reparse point that is neither a symbolic link nor a junction
+// (a cloud placeholder, an app execution alias, a deduplicated file, a WSL link), whose data is not a path; or the
+// failure. `out` is left as it was on any error.
+//
+// On Windows the target is the link's substitute name, the one the system follows (not its print name): a relative
+// symbolic link's as stored, with `\` as the separator; an absolute one's or a junction's with the `\??\` prefix of the
+// object manager turned back into a Win32 path (`C:\dir`, `\\server\share` for `\??\UNC\`, `\\?\Volume{...}\` for a
+// volume). A substitute name in any other form is `Err.Unsupported`. Text that is not valid UTF-16 is
+// `Err.Unsupported` too.
+fn aukio::read_link(path: const u8[:], out: u8[>..]&) -> aukio::Err {
+    var p: u8[>..] = [];
+    if !aukio::detail_fs_form(path, p) { return aukio::Err.Invalid; }
+    if !aukio_sys::fs_ready() { return aukio::Err.Unsupported; }
+    var target: u8[>..] = [];
+    let r = aukio_sys::fs_read_link(p[..], target);
+    if r == detail_FS_GONE { return aukio::Err.NotFound; }
+    if r == detail_FS_NOT_LINK { return aukio::Err.Invalid; }
+    if r == detail_FS_LINK_UNSUP || target.len > LINK_MAX { return aukio::Err.Unsupported; }
+    if r < 0 { return detail_fs_err(r); }
+    out.append(target[..]);
+    return aukio::Err.Ok;
+}
+
+// The UTF-16 text `units` (little-endian bytes) as UTF-8, appended to `out`; false, with `out` as it was, when it is
+// not valid UTF-16 (an odd length or an unpaired surrogate).
+fn detail_utf16_text(units: const u8[:], out: u8[>..]&) -> bool {
+    if units.len % 2 != 0 { return false; }
+    var text: u8[>..] = [];
+    var at = 0;
+    while at < units.len {
+        var c: i64 = units[at] | ((units[at + 1] as i64) << 8);
+        at += 2;
+        if c >= 56320 && c < 57344 { return false; }
+        if c >= 55296 && c < 56320 {
+            if at + 2 > units.len { return false; }
+            let d: i64 = units[at] | ((units[at + 1] as i64) << 8);
+            if d < 56320 || d >= 57344 { return false; }
+            at += 2;
+            c = 65536 + ((c - 55296) << 10) + (d - 56320);
+        }
+        if c < 128 {
+            text.push(c as u8);
+        } else if c < 2048 {
+            text.push((192 | (c >> 6)) as u8);
+            text.push((128 | (c & 63)) as u8);
+        } else if c < 65536 {
+            text.push((224 | (c >> 12)) as u8);
+            text.push((128 | ((c >> 6) & 63)) as u8);
+            text.push((128 | (c & 63)) as u8);
+        } else {
+            text.push((240 | (c >> 18)) as u8);
+            text.push((128 | ((c >> 12) & 63)) as u8);
+            text.push((128 | ((c >> 6) & 63)) as u8);
+            text.push((128 | (c & 63)) as u8);
+        }
+    }
+    out.append(text[..]);
+    return true;
+}
+
+// The target of a Windows reparse point from its data (`FSCTL_GET_REPARSE_POINT`: the tag, the data length, then for a
+// symbolic link or a junction the offsets and lengths of the substitute and print names, a symbolic link's flags, and
+// the names), appended to `out` as `aukio::read_link` describes: 0, or detail_FS_LINK_UNSUP for any other tag, a
+// relative name that is not a symbolic link's, or data not in that form.
+fn aukio::detail_reparse_target(data: const u8[:], out: u8[>..]&) -> i64 {
+    if data.len < 16 { return detail_FS_LINK_UNSUP; }
+    var tag: u32 = 0;
+    for i in 4 { tag = tag | ((data[i] as u32) << (8 * i)); }
+    // IO_REPARSE_TAG_SYMLINK and IO_REPARSE_TAG_MOUNT_POINT (a junction or a volume mount point).
+    let link = tag == 2684354572;
+    if !link && tag != 2684354563 { return detail_FS_LINK_UNSUP; }
+    let base = if link { 20 } else { 16 };
+    let length: i64 = data[4] | ((data[5] as i64) << 8);
+    if base > data.len || 8 + length > data.len { return detail_FS_LINK_UNSUP; }
+    let off: i64 = data[8] | ((data[9] as i64) << 8);
+    let n:   i64 = data[10] | ((data[11] as i64) << 8);
+    if base + off + n > 8 + length { return detail_FS_LINK_UNSUP; }
+    var relative = false;
+    if link { relative = data[16] & 1 != 0; }
+    var name: u8[>..] = [];
+    if !detail_utf16_text(data[base + off..base + off + n], name) || name.len == 0 { return detail_FS_LINK_UNSUP; }
+    if relative {
+        out.append(name[..]);
+        return 0;
+    }
+    if name.len < 4 || name[..4] != "\\??\\" { return detail_FS_LINK_UNSUP; }
+    let rest = name[4..];
+    if rest.len >= 4 && rest[..4] == "UNC\\" {
+        out.append("\\\\");
+        out.append(rest[4..]);
+    } else if rest.len >= 2 && rest[1] == ':' && ((rest[0] >= 'A' && rest[0] <= 'Z') || (rest[0] >= 'a' && rest[0] <= 'z'))
+        && (rest.len == 2 || rest[2] == '\\') {
+        out.append(rest);
+    } else {
+        out.append("\\\\?\\");
+        out.append(rest);
+    }
+    return 0;
+}
+
+// Backend ownership codes, as `aukio_sys::fs_owner` reports them in the low three bits (the kind code times 16 above
+// them, and OWN_STICKY for a folder shown to be sticky).
+let detail_OWN_PRIVATE:       i64 = 0;
+let detail_OWN_SHARED:        i64 = 1;
+let detail_OWN_OTHER:         i64 = 2;
+let detail_OWN_UNKNOWN:       i64 = 3;
+let detail_OWN_SYSTEM:        i64 = 4;
+let detail_OWN_SYSTEM_SHARED: i64 = 5;
+let detail_OWN_STICKY:        i64 = 8;
+
+// The verdict for an entry the system owns, given the verdict of the same test for the caller's own: OWN_SYSTEM for
+// OWN_PRIVATE, OWN_SYSTEM_SHARED for OWN_SHARED, OWN_UNKNOWN for anything else.
+fn aukio::detail_system(verdict: i64) -> i64 {
+    if verdict == detail_OWN_PRIVATE { return detail_OWN_SYSTEM; }
+    if verdict == detail_OWN_SHARED { return detail_OWN_SYSTEM_SHARED; }
+    return detail_OWN_UNKNOWN;
+}
+
+// The `OwnerInfo` for a backend's answer `r` (not negative): the kind code times 16, plus the ownership code, plus
+// OWN_STICKY. An ownership code it does not know is `Unknown`, and `sticky` holds only on a folder whose owner is the
+// caller or the system.
+fn aukio::detail_owner_info(r: i64) -> aukio::OwnerInfo {
     let k = r / 16;
-    let o = r % 16;
+    let o = (r % 16) & 7;
     var kind = aukio::PathKind.Missing;
     if k == 1 { kind = aukio::PathKind.File; }
     if k == 2 { kind = aukio::PathKind.Folder; }
     if k == 3 { kind = aukio::PathKind.Link; }
     if k == 4 { kind = aukio::PathKind.Other; }
     var owner = aukio::Owner.Unknown;
-    if k != 0 && k != 3 {
-        if o == 0 { owner = aukio::Owner.Private; }
-        if o == 1 { owner = aukio::Owner.Shared; }
-        if o == 2 { owner = aukio::Owner.Other; }
+    if k == 1 || k == 2 || k == 4 {
+        if o == detail_OWN_PRIVATE { owner = aukio::Owner.Private; }
+        if o == detail_OWN_SHARED { owner = aukio::Owner.Shared; }
+        if o == detail_OWN_OTHER { owner = aukio::Owner.Other; }
+        if o == detail_OWN_SYSTEM { owner = aukio::Owner.System; }
+        if o == detail_OWN_SYSTEM_SHARED { owner = aukio::Owner.SystemShared; }
     }
-    return aukio::OwnerInfo { aukio::Err.Ok, kind, owner };
+    let sticky = k == 2 && (r % 16) & detail_OWN_STICKY != 0 && o != detail_OWN_UNKNOWN && o != detail_OWN_OTHER
+        && o <= detail_OWN_SYSTEM_SHARED;
+    return aukio::OwnerInfo { aukio::Err.Ok, kind, owner, sticky };
 }
-
-// Backend ownership codes, as `aukio_sys::fs_owner` reports them in the low four bits (the kind code above them).
-let detail_OWN_PRIVATE: i64 = 0;
-let detail_OWN_SHARED:  i64 = 1;
-let detail_OWN_OTHER:   i64 = 2;
-let detail_OWN_UNKNOWN: i64 = 3;
 
 // For tests: when not zero, the Linux file-system type (`f_type`) `aukio::path_owner` uses instead of the real one.
 var detail_fs_type_test: i64 = 0;
@@ -441,12 +602,28 @@ fn aukio::detail_acl_text(text: const u8[:], uid: i64) -> i64 {
 }
 
 // The well-known Windows SIDs that may write anything anyway: SYSTEM (S-1-5-18), the Administrators group
-// (S-1-5-32-544) and OWNER RIGHTS (S-1-3-4), in binary form; and CREATOR OWNER (S-1-3-0), which an entry passed on to a
-// new child names the child's creator with.
-let detail_SID_SYSTEM:        u8[12] = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
-let detail_SID_ADMINS:        u8[16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0];
+// (S-1-5-32-544), TrustedInstaller (S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464, the service that
+// owns the system's own files) and OWNER RIGHTS (S-1-3-4), in binary form; and CREATOR OWNER (S-1-3-0), which an entry
+// passed on to a new child names the child's creator with.
+let detail_SID_SYSTEM: u8[12] = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+let detail_SID_ADMINS: u8[16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0];
+let detail_SID_INSTALLER: u8[32] = [1, 6, 0, 0, 0, 0, 0, 5, 80, 0, 0, 0, 181, 137, 251, 56, 25, 132, 194, 203, 92, 108, 35,
+    109, 87, 0, 119, 110, 192, 2, 100, 135];
 let detail_SID_OWNER_RIGHTS:  u8[12] = [1, 1, 0, 0, 0, 0, 0, 3, 4, 0, 0, 0];
 let detail_SID_CREATOR_OWNER: u8[12] = [1, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0];
+
+// Whether the binary SID `sid` is the system on Windows, as an owner: SYSTEM, the Administrators group or
+// TrustedInstaller.
+fn aukio::detail_sid_system(sid: const u8[:]) -> bool {
+    return sid == detail_SID_SYSTEM[..] || sid == detail_SID_ADMINS[..] || sid == detail_SID_INSTALLER[..];
+}
+
+// Whether an allowing entry for `sid` grants rights only to the caller (`mine`) or the system: `sid` is one of `mine`,
+// the system (`aukio::detail_sid_system`), OWNER RIGHTS, or, in an entry for new children only, CREATOR OWNER.
+fn detail_sid_trusted(sid: const u8[:], mine: const u8[:], only_children: bool) -> bool {
+    return aukio::detail_sid_in(sid, mine) || aukio::detail_sid_system(sid) || sid == detail_SID_OWNER_RIGHTS[..]
+        || (only_children && sid == detail_SID_CREATOR_OWNER[..]);
+}
 
 // The length of the binary SID at `at` in `b`, or 0 when it does not fit.
 fn detail_sid_len(b: const u8[:], at: i64) -> i64 {
@@ -473,7 +650,7 @@ fn aukio::detail_sid_in(sid: const u8[:], list: const u8[:]) -> bool {
 let detail_WIN_WRITE_RIGHTS: u32 = 2 | 4 | 16 | 64 | 256 | 65536 | 262144 | 524288 | 33554432 | 268435456 | 1073741824;
 
 // The verdict on a Windows access list in binary form (`acl`, the ACL header and its entries) given the SIDs that may
-// write (`mine`, binary SIDs one after another; SYSTEM, Administrators and OWNER RIGHTS always may): OWN_PRIVATE when
+// write (`mine`, binary SIDs one after another; SYSTEM, Administrators, TrustedInstaller and OWNER RIGHTS always may): OWN_PRIVATE when
 // no allowing entry grants a write right to another SID, OWN_SHARED when one does (an entry passed on to new children
 // only counts too, unless it is for CREATOR OWNER, who is then whoever creates the child), OWN_UNKNOWN when the list
 // cannot be read or holds an allowing entry of a kind this does not read. Denying, audit and label entries never widen
@@ -503,10 +680,7 @@ fn aukio::detail_acl_bytes(acl: const u8[:], mine: const u8[:]) -> i64 {
             let entry = acl[at..at + ace];
             let n = detail_sid_len(entry, 8);
             if n == 0 { return detail_OWN_UNKNOWN; }
-            let sid = entry[8..8 + n];
-            let trusted = aukio::detail_sid_in(sid, mine) || sid == detail_SID_SYSTEM[..] || sid == detail_SID_ADMINS[..]
-                || sid == detail_SID_OWNER_RIGHTS[..] || (only_children && sid == detail_SID_CREATOR_OWNER[..]);
-            if writes && !trusted { verdict = detail_OWN_SHARED; }
+            if writes && !detail_sid_trusted(entry[8..8 + n], mine, only_children) { verdict = detail_OWN_SHARED; }
         } else if kind == 5 || kind == 11 {
             // Object entries (directory-service objects): not read here; an allowing one that writes is not trusted.
             if writes { verdict = detail_OWN_SHARED; }
@@ -517,6 +691,51 @@ fn aukio::detail_acl_bytes(acl: const u8[:], mine: const u8[:]) -> i64 {
         at += ace;
     }
     return verdict;
+}
+
+// The rights a Windows access mask may grant someone else on a folder that is still sticky (`OwnerInfo.sticky`):
+// listing it, adding a file or a subfolder, reading and writing the folder's own attributes and extended attributes,
+// traversing it, reading its permissions, waiting on it, and the generic read and execute rights. Not FILE_DELETE_CHILD
+// (removing any entry), DELETE, WRITE_DAC, WRITE_OWNER (giving oneself any right), ACCESS_SYSTEM_SECURITY,
+// MAXIMUM_ALLOWED, GENERIC_ALL or GENERIC_WRITE, nor any bit not named here.
+let detail_WIN_ADD_RIGHTS: u32 = 1 | 2 | 4 | 8 | 16 | 32 | 128 | 256 | 131072 | 1048576 | 536870912 | 2147483648;
+
+// Whether a Windows folder's access list in binary form (as for `aukio::detail_acl_bytes`) lets anyone but `mine` and
+// the system only add entries: every allowing entry that applies to the folder itself (not one for new children only)
+// and names someone else grants nothing beyond `detail_WIN_ADD_RIGHTS`. Removing or renaming an entry of a folder needs
+// DELETE on the entry or FILE_DELETE_CHILD on the folder, so others may then remove only entries that grant them DELETE
+// themselves. False when the list cannot be read or holds an allowing entry of a kind this does not read.
+fn aukio::detail_acl_sticky(acl: const u8[:], mine: const u8[:]) -> bool {
+    if acl.len < 8 { return false; }
+    let size:  i64 = acl[2] | ((acl[3] as i64) << 8);
+    let count: i64 = acl[4] | ((acl[5] as i64) << 8);
+    if size > acl.len || size < 8 { return false; }
+    var at = 8;
+    var e = 0;
+    while e < count {
+        e += 1;
+        if at + 8 > size { return false; }
+        let kind = acl[at];
+        let flags = acl[at + 1];
+        let ace: i64 = acl[at + 2] | ((acl[at + 3] as i64) << 8);
+        if ace < 8 || at + ace > size { return false; }
+        var mask: u32 = 0;
+        for i in 4 { mask = mask | ((acl[at + 4 + i] as u32) << (8 * i)); }
+        let only_children = flags & 8 != 0;
+        if kind == 0 || kind == 9 {
+            let entry = acl[at..at + ace];
+            let n = detail_sid_len(entry, 8);
+            if n == 0 { return false; }
+            if !only_children && mask & ~detail_WIN_ADD_RIGHTS != 0 && !detail_sid_trusted(entry[8..8 + n], mine, false) {
+                return false;
+            }
+        } else if kind == 4 || kind == 5 || kind == 11 || kind > 21 {
+            // Allowing entries this does not read.
+            return false;
+        }
+        at += ace;
+    }
+    return true;
 }
 
 // A folder opened with `aukio::open_folder`: its descriptor (handle on Windows) and the number of that opening, as

@@ -36,5 +36,41 @@ form '.': false ''
 form '..': false ''
 form './': false ''
 form '../': false ''
+system: 4 5 3 3 3
+owner 32: PathKind.Folder Owner.Private false
+owner 36: PathKind.Folder Owner.System false
+owner 44: PathKind.Folder Owner.System true
+owner 45: PathKind.Folder Owner.SystemShared true
+owner 41: PathKind.Folder Owner.Shared true
+owner 33: PathKind.Folder Owner.Shared false
+owner 42: PathKind.Folder Owner.Other false
+owner 43: PathKind.Folder Owner.Unknown false
+owner 29: PathKind.File Owner.SystemShared false
+owner 52: PathKind.Link Owner.Unknown false
+owner 60: PathKind.Link Owner.Unknown false
+owner 22: PathKind.File Owner.Unknown false
+owner 38: PathKind.Folder Owner.Unknown false
+owner 39: PathKind.Folder Owner.Unknown false
+owner 47: PathKind.Folder Owner.Unknown false
+owner 0: PathKind.Missing Owner.Unknown false
+system sids: true true true false false false
+acl bytes system: 0 1
+sticky: true true false false false false false false false false | true true true | false false false false false
+reparse 2684354572 0: 0 'C:\dir'
+reparse 2684354572 1: 0 '..\x\y'
+reparse 2684354563 0: 0 'D:\target'
+reparse 2684354563 0: 0 'C:'
+reparse 2684354572 0: 0 '\\server\share'
+reparse 2684354563 0: 0 '\\?\Volume{1234}\'
+reparse 2684354572 0: -8 ''
+reparse 2684354563 1: -8 ''
+reparse 2147483675 0: -8 ''
+reparse 2684354589 0: -8 ''
+reparse 2684354572 1: -8 ''
+reparse 2684354572 1: -8 ''
+reparse 2684354572 1: -8 ''
+reparse 2684354572 1: 0 bytes 195 169 240 159 152 128 
+reparse cut: -8 -8 ''
+read_link of no path: Err.Invalid Err.Invalid Err.Invalid 0
 read of a folder never opened: Err.Invalid Err.Invalid Err.Invalid
 close of a folder never opened: -1 0
