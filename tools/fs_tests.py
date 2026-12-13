@@ -733,6 +733,32 @@ def linux_owners(tool, tree, made, owner):
     namespace_root(tool)
 
 
+# Run as root: `python3 -c NS_ENTER UID COMMAND...` runs COMMAND in a new user namespace whose 0 to 1000 are host
+# 100000 to 101000, as inner UID. The parent, root outside, writes the maps; the child, with every capability inside,
+# then takes the uid. No single quotes, so that it can be quoted for a shell.
+NS_ENTER = ("import os, sys\n"
+            "r, w = os.pipe()\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    os.close(w)\n"
+            "    os.unshare(os.CLONE_NEWUSER)\n"
+            "    os.read(r, 1)\n"
+            "    uid = int(sys.argv[1])\n"
+            "    os.setgroups([])\n"
+            "    os.setresgid(uid, uid, uid)\n"
+            "    os.setresuid(uid, uid, uid)\n"
+            "    os.execvp(sys.argv[2], sys.argv[2:])\n"
+            "os.close(r)\n"
+            "import time\n"
+            "while os.readlink(f\"/proc/{pid}/ns/user\") == os.readlink(\"/proc/self/ns/user\"):\n"
+            "    time.sleep(0.01)\n"
+            "for name in (\"uid_map\", \"gid_map\"):\n"
+            "    with open(f\"/proc/{pid}/{name}\", \"w\") as f:\n"
+            "        f.write(\"0 100000 1001\")\n"
+            "os.write(w, b\"x\")\n"
+            "sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))\n")
+
+
 def namespace_root(tool):
     """Linux: uid 0 is the system only in the initial user namespace. In a namespace whose 0 is an ordinary host user
     (a rootless container), a caller at another uid sees that root's folder and file as Unknown, not System; the
@@ -763,16 +789,14 @@ def namespace_root(tool):
             how = "unshare"
             done = subprocess.run(["unshare", "--map-root-user", "--map-auto", "sh", "-c", script], capture_output=True,
                                   text=True)
-        elif (tried := subprocess.run(["sudo", "-n", "unshare", "--user", "--map-users=0:100000:1001",
-                                       "--map-groups=0:100000:1001", "true"], capture_output=True,
-                                      text=True)).returncode == 0:
-            # Made by root: inner 0 to 1000 are host 100000 to 101000, none of them root. Host root makes the folder
-            # for host 100000; each view is a namespace of its own with the same map, entered by unshare at the
-            # inner uid it names (its shell would have no capabilities to change uid with).
+        elif (tried := subprocess.run(["sudo", "-n", sys.executable, "-I", "-c", NS_ENTER, "0", "true"],
+                                      capture_output=True, text=True)).returncode == 0:
+            # Made by root: inner 0 to 1000 are host 100000 to 101000, none of them root. (unshare's own --map-users
+            # goes through newuidmap, which allows root no range without a subuid entry.) Host root makes the folder
+            # for host 100000; each view is a namespace of its own with the same map, entered at the inner uid.
             how = "sudo"
             subprocess.run(["sudo", "-n", "sh", "-c", f"{make} && chown -R 100000:100000 '{folder}'"], check=True)
-            enter = lambda uid: (f"sudo -n unshare --user --map-users=0:100000:1001 --map-groups=0:100000:1001 "
-                                 f"--setuid={uid} --setgid={uid} ")
+            enter = lambda uid: f"sudo -n '{sys.executable}' -I -c '{NS_ENTER}' {uid} "
             script = " && ".join([enter(0) + views[0], *(enter(1000) + view for view in views)])
             done = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
         else:
