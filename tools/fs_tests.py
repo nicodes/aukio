@@ -420,7 +420,7 @@ def owners(tool, base, victim):
         os.mkfifo(tree / "fifo", 0o600)
         assert owner(tree / "fifo") == ("Other", "Private")
         if os.geteuid() != 0:
-            assert owner(Path("/")) == ("Folder", "Other"), owner(Path("/"))
+            assert owner(Path("/")) == ("Folder", "Other"), (owner(Path("/")), volume(Path("/")))
             print("ok fs: path_owner: the system's own folder is another owner's")
         if sys.platform == "darwin":
             # Extended access lists: an `allow` entry that writes for everyone shares it; a `deny` entry does not.
@@ -497,6 +497,21 @@ def owners(tool, base, victim):
         print("ok fs: path_owner reads Windows owners and access lists")
     fresh(base, "owners")
     print("ok fs: path_owner")
+
+
+def volume(path):
+    """What `statfs` says of the volume of `path` on macOS (file-system id, device, flags, type), for messages."""
+    if sys.platform != "darwin":
+        return None
+    import ctypes
+    buf = ctypes.create_string_buffer(2176)
+    if ctypes.CDLL(None).statfs64(str(path).encode(), buf) != 0:
+        return "statfs failed"
+    raw = buf.raw
+    fsid, = struct.unpack_from("<i", raw, 48)
+    flags, = struct.unpack_from("<I", raw, 64)
+    name = raw[72:88].split(b"\0")[0].decode()
+    return {"fsid": fsid, "dev": os.lstat(path).st_dev, "flags": hex(flags), "type": name}
 
 
 def linux_owners(tool, tree, made, owner):
