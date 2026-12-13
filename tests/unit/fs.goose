@@ -82,13 +82,13 @@ fn main() {
           aukio::detail_posix_acl(posix([64, 7, 0])[..], 1000), " ",
           aukio::detail_posix_acl(posix([1, 7, 0])[..2 + 6], 1000), " ",
           aukio::detail_posix_acl("", 1000));
-    // File systems with owners of their own: ext4, xfs, btrfs, tmpfs, f2fs, zfs, bcachefs, overlayfs; not NFS, CIFS,
-    // SMB2, WSL's drvfs (9p), vfat, exfat, ntfs3, FUSE. On macOS apfs and hfs, unless mounted to ignore ownership.
+    // File systems with owners of their own: ext4, xfs, btrfs, tmpfs, f2fs, zfs, bcachefs; not overlayfs (its layers
+    // may be anything), NFS, CIFS, SMB2, WSL's drvfs (9p), vfat, exfat, ntfs3, FUSE. On macOS apfs and hfs, unless mounted to ignore ownership.
     var local = "linux fs:";
     print(local, " ", aukio::detail_linux_fs_local(61267), " ", aukio::detail_linux_fs_local(1481003842), " ",
           aukio::detail_linux_fs_local(2435016766), " ", aukio::detail_linux_fs_local(16914836), " ",
           aukio::detail_linux_fs_local(4076150800), " ", aukio::detail_linux_fs_local(801189825), " ",
-          aukio::detail_linux_fs_local(3393526350), " ", aukio::detail_linux_fs_local(2035054128), " | ",
+          aukio::detail_linux_fs_local(3393526350), " | ", aukio::detail_linux_fs_local(2035054128), " ",
           aukio::detail_linux_fs_local(26985), " ", aukio::detail_linux_fs_local(4283649346), " ",
           aukio::detail_linux_fs_local(4266872130), " ", aukio::detail_linux_fs_local(16914839), " ",
           aukio::detail_linux_fs_local(19780), " ", aukio::detail_linux_fs_local(538032816), " ",

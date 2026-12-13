@@ -545,10 +545,10 @@ def linux_owners(tool, tree, made, owner):
         print("ok fs: path_owner counts a default access list that lets others write new children")
     # File systems whose owners and modes are made up: through the test hook (NFS, CIFS, 9p as WSL's drvfs, vfat,
     # FUSE), then a real one where there is one.
-    for magic in (0x6969, 0xFF534D42, 0x01021997, 0x4D44, 0x65735546):
+    for magic in (0x6969, 0xFF534D42, 0x01021997, 0x4D44, 0x65735546, 0x794C7630):
         assert tool("owner-as", made, magic) == "owner: Err.Ok PathKind.Folder Owner.Unknown", hex(magic)
     assert tool("owner-as", made, 0xEF53) == "owner: Err.Ok PathKind.Folder Owner.Private"
-    print("ok fs: path_owner: Unknown on file systems with made-up owners (by type)")
+    print("ok fs: path_owner: Unknown on file systems with made-up owners, and on overlayfs (by type)")
     drive = Path("/mnt/c")
     if (drive / "Windows").is_dir():
         assert owner(drive) == ("Folder", "Unknown"), owner(drive)
@@ -578,6 +578,61 @@ def linux_owners(tool, tree, made, owner):
         print("ok fs: path_owner: Unknown in an unmapped user namespace")
     else:
         print("ok fs: path_owner: unmapped user namespace skipped (no native build or no unshare -U)")
+    mounted_owners(tool, tree)
+
+
+def mounted_owners(tool, tree):
+    """Linux, in a mount namespace (a user namespace of the caller's, or else sudo): an overlay over the caller's own
+    ext4 or tmpfs folders is still Unknown, since its layers could be anything; and a /proc with plain folders mounted
+    over it cannot make a folder with a default access list that lets others write look Private."""
+    if len(tool.command) != 1 or not shutil.which("setpriv"):
+        print("ok fs: path_owner in a mount namespace skipped (no native build or no setpriv)")
+        return
+    drop = ["setpriv", "--bounding-set", "-all", "--inh-caps", "-all", "--"]
+    probe = "mount -t tmpfs none /mnt"
+    if subprocess.run(["unshare", "-Urm", "sh", "-c", probe], capture_output=True).returncode == 0:
+        # Root of a user namespace that maps it to the caller; the tool runs without capabilities, as the caller.
+        how, as_user = ["unshare", "-Urm", "sh", "-c"], drop
+    elif subprocess.run(["sudo", "-n", "unshare", "-m", "sh", "-c", probe], capture_output=True).returncode == 0:
+        how = ["sudo", "-n", "unshare", "-m", "sh", "-c"]
+        as_user = ["setpriv", f"--reuid={os.getuid()}", f"--regid={os.getgid()}", "--clear-groups", *drop[1:]]
+    else:
+        print("ok fs: path_owner in a mount namespace skipped (no mount namespace allowed)")
+        return
+    base = tree / "mounted"
+    for sub in ("low", "up", "work", "merged", "acl"):
+        (base / sub).mkdir(parents=True)
+    (base / "low" / "f").write_text("x")
+    os.chmod(base / "low" / "f", 0o600)
+    entries = [(1, 7, 0xFFFFFFFF), (4, 7, 0xFFFFFFFF), (32, 0, 0xFFFFFFFF)]
+    try:
+        os.setxattr(base / "acl", "system.posix_acl_default",
+                    struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries))
+    except OSError as e:
+        print(f"ok fs: path_owner in a mount namespace skipped (no default access lists here: {e})")
+        return
+    # Write and search only: the default access list cannot be read through a new descriptor, only through /proc.
+    os.chmod(base / "acl", 0o300)
+    tool_run = " ".join(f"'{a}'" for a in [*as_user, tool.command[0]])
+    script = (f"mount -t overlay overlay -o lowerdir='{base}/low',upperdir='{base}/up',workdir='{base}/work' "
+              f"'{base}/merged' && echo \"overlay $({tool_run} owner '{base}/merged/f')\" && "
+              f"echo \"real-proc $({tool_run} owner '{base}/acl')\" && "
+              f"mount -t tmpfs none /proc && for n in 3 4 5 6 7 8 9 10; do mkdir -p /proc/self/fd/$n; done && "
+              f"echo \"fake-proc $({tool_run} owner '{base}/acl')\"")
+    done = subprocess.run([*how, script], capture_output=True, text=True)
+    lines = dict(l.split(" ", 1) for l in done.stdout.splitlines() if " " in l)
+    try:
+        assert done.returncode == 0, (done.stdout, done.stderr)
+        assert lines.get("overlay") == "owner: Err.Ok PathKind.File Owner.Unknown", lines
+        assert lines.get("real-proc") == "owner: Err.Ok PathKind.Folder Owner.Shared", lines
+        assert lines.get("fake-proc") == "owner: Err.Ok PathKind.Folder Owner.Unknown", lines
+    finally:
+        os.chmod(base / "acl", 0o700)
+        if how[0] == "sudo":
+            # The overlay's work folder holds a folder the kernel made as root.
+            subprocess.run(["sudo", "-n", "rm", "-rf", str(base / "work")], check=False)
+    print(f"ok fs: path_owner: an overlay of the caller's own folders is Unknown; a default access list read through "
+          f"/proc counts, and a /proc that is not the real one gives Unknown (in a mount namespace, by {how[0]})")
 
 
 def listing(tool, base, victim):

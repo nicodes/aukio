@@ -282,11 +282,14 @@ struct OwnerInfo { err: Err, kind: PathKind, owner: Owner }
 // On Linux the answer comes from one `fstat` of a descriptor opened without following a link (O_PATH, which needs no
 // permission on the entry): `Private` when the effective user owns it and its mode gives no write permission to group
 // or others. A POSIX access list cannot widen that: with one, the group bits are the list's mask, which bounds every
-// named user and group. A folder's default access list is read through the descriptor's /proc/self/fd entry (without
-// /proc a folder is `Unknown`). The answer is `Unknown` on a file system other than ext2, ext3, ext4, xfs, btrfs, tmpfs,
-// f2fs, zfs, bcachefs or overlayfs (`fstatfs` of the same descriptor): network file systems (NFS, CIFS), the Windows
-// drives of WSL (`/mnt/c`), FAT, exFAT and NTFS drives and FUSE file systems report owners and modes that the server
-// or the mount options make up, so a home folder on NFS is `Unknown`. It is `Unknown` too when the effective user is
+// named user and group. A folder's default access list is read from the folder opened again for reading, when that is
+// the same folder, or else (a folder the caller may not read) through the descriptor's /proc/self/fd entry, used only
+// when it is that very folder before and after the read; otherwise the folder is `Unknown`. The answer is `Unknown` on
+// a file system other than ext2, ext3, ext4, xfs, btrfs, tmpfs, f2fs, zfs or bcachefs (`fstatfs` of the same
+// descriptor): network file systems (NFS, CIFS), the Windows drives of WSL (`/mnt/c`), FAT, exFAT and NTFS drives and
+// FUSE file systems report owners and modes that the server or the mount options make up, so a home folder on NFS is
+// `Unknown`. So is overlayfs, whose lower layers may be any of those (inside a container whose root is an overlay,
+// paths there are `Unknown`; keep what must be checked on a volume of a listed type). It is `Unknown` too when the effective user is
 // the overflow user (/proc/sys/kernel/overflowuid, which an unmapped user namespace runs as). On macOS, which has no
 // O_PATH, the owner and mode come from one `getattrlistat` that does not follow a link, and the extended access list
 // (`acl_get_link_np`) is read too: an `allow` entry that grants anyone but the caller any right other than reading,
@@ -337,10 +340,12 @@ let detail_OWN_UNKNOWN: i64 = 3;
 var detail_fs_type_test: i64 = 0;
 
 // Whether Linux file-system type `magic` (`statfs.f_type`) is a local POSIX file system whose owners and modes are its
-// own: ext2/3/4, xfs, btrfs, tmpfs, f2fs, zfs, bcachefs and overlayfs.
+// own: ext2/3/4, xfs, btrfs, tmpfs, f2fs, zfs and bcachefs. Not overlayfs: it reports the owners and modes of its
+// layers, and a lower layer may be any file system (WSL's Windows drives included), which the mount's own type does
+// not say and its mount options name only as paths of the namespace that mounted it.
 fn aukio::detail_linux_fs_local(magic: i64) -> bool {
     return magic == 61267 || magic == 1481003842 || magic == 2435016766 || magic == 16914836 || magic == 4076150800
-        || magic == 801189825 || magic == 3393526350 || magic == 2035054128;
+        || magic == 801189825 || magic == 3393526350;
 }
 
 // Whether a macOS volume of type `name` (`statfs.f_fstypename`) with mount flags `flags` keeps owners of its own:
