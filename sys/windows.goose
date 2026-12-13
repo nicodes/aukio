@@ -1437,8 +1437,16 @@ fn nt_open(dir: i64, name: const u8[:], access: u32, options: u32) -> i64 {
     put32(oa, 24, 64);
     let iosb = heap_alloc(16);
     var h: u64 = 0;
-    // FILE_OPEN, share read, write and delete.
-    let status = NtCreateFile(h, access, oa, iosb, 0, 0, 7, 1, options, 0, 0);
+    // FILE_OPEN, share read, write and delete. Another process's open that does not share what this one asks for
+    // (STATUS_SHARING_VIOLATION) is waited out for a few milliseconds, as such opens are brief (a removal, a creation);
+    // one that lasts longer is reported.
+    var status = NtCreateFile(h, access, oa, iosb, 0, 0, 7, 1, options, 0, 0);
+    var tries = 0;
+    while status == -1073741757 && tries < 20 {
+        Sleep(1);
+        tries += 1;
+        status = NtCreateFile(h, access, oa, iosb, 0, 0, 7, 1, options, 0, 0);
+    }
     heap_free(iosb);
     heap_free(oa);
     heap_free(us);
