@@ -92,6 +92,8 @@ extern "aukio_libc" {
     fn chmod(path: const u8&, mode: u32) -> i32;
     fn flock(fd: i32, op: i32) -> i32;
     fn geteuid() -> u32;
+    fn fstatfs(fd: i32, buf: u8[128]&) -> i32;
+    fn getxattr(path: const u8&, name: const u8&, value: u8[1028]&, size: u64) -> i64;
     fn lseek(fd: i32, off: i64, whence: i32) -> i64;
 }
 // `dlsym` finds the address of the C library's `environ`, which a child's environment starts from. It is in libc from
@@ -1200,6 +1202,9 @@ fn linux_arch() -> i64 {
 // Whether the file-system calls can run on this machine.
 fn fs_ready() -> bool { return linux_arch() > 0; }
 
+// Whether `c` separates path components: `/` only.
+fn fs_sep(c: u8) -> bool { return c == '/'; }
+
 fn fs_x86() -> bool { return linux_arch() == 1; }
 
 var stat_buf:   u8[144]  = [0; 144];
@@ -1349,19 +1354,85 @@ fn fs_owner(path: const u8[:]) -> i64 {
         return failure(e);
     }
     let r = stat_fd(fd);
-    close(fd);
-    if r != 0 { return r; }
+    if r != 0 {
+        close(fd);
+        return r;
+    }
     let kind = kind_of(stat_mode());
     var own = aukio::detail_OWN_PRIVATE;
     if kind == 3 {
+        own = aukio::detail_OWN_UNKNOWN;
+    } else if !local_fs(fd) || geteuid() == overflow_uid() {
         own = aukio::detail_OWN_UNKNOWN;
     } else if stat_uid() != geteuid() {
         own = aukio::detail_OWN_OTHER;
     } else if stat_mode() & 18 != 0 {
         // S_IWGRP | S_IWOTH.
         own = aukio::detail_OWN_SHARED;
+    } else if kind == 2 {
+        own = default_acl(fd);
     }
+    close(fd);
     return kind * 16 + own;
+}
+
+var statfs_buf: u8[128] = [0; 128];
+
+// Whether descriptor `fd` is on a local file system whose owners and modes are its own (`fstatfs`, which an O_PATH
+// descriptor allows; `f_type` leads the structure on both machines).
+fn local_fs(fd: i64) -> bool {
+    var magic: i64 = 0;
+    if aukio::detail_fs_type_test != 0 {
+        magic = aukio::detail_fs_type_test;
+    } else {
+        if fstatfs(fd as i32, statfs_buf) != 0 { return false; }
+        for i in 4 { magic = magic | ((statfs_buf[i] as i64) << (8 * i)); }
+    }
+    return aukio::detail_linux_fs_local(magic);
+}
+
+// The overflow user (/proc/sys/kernel/overflowuid, 65534 when it cannot be read): what the system calls a user it
+// cannot map, and what a process of an unmapped user namespace runs as. Read once.
+var overflow: i64 = -1;
+fn overflow_uid() -> i64 {
+    if overflow < 0 {
+        overflow = 65534;
+        var name: u8[>..] = [];
+        name.append("/proc/sys/kernel/overflowuid");
+        name.push(0);
+        let f = fs_open(name[0], 524288, 0);
+        if f >= 0 {
+            var buf: u8[32] = [0; 32];
+            let n = read_buf(f, buf[0], 31);
+            close(f);
+            var v: i64 = 0;
+            var k: i64 = 0;
+            while k < n && buf[k] >= '0' && buf[k] <= '9' {
+                v = v * 10 + (buf[k] - '0');
+                k += 1;
+            }
+            if k > 0 { overflow = v; }
+        }
+    }
+    return overflow;
+}
+
+var xattr_buf: u8[1028] = [0; 1028];
+
+// The verdict on the default access list of the folder open as `fd` (an O_PATH descriptor, which `fgetxattr` does
+// not take, so through its /proc/self/fd entry): OWN_PRIVATE when there is none, OWN_UNKNOWN when it cannot be read.
+fn default_acl(fd: i64) -> i64 {
+    cstr_number("/proc/self/fd/", fd);
+    var attr: u8[>..] = [];
+    attr.append("system.posix_acl_default");
+    attr.push(0);
+    let n = getxattr(name_buf[0], attr[0], xattr_buf, 1028);
+    if n < 0 {
+        // ENODATA: none; ENOTSUP: a file system without access lists.
+        let e = errno();
+        return if e == 61 || e == 95 { aukio::detail_OWN_PRIVATE } else { aukio::detail_OWN_UNKNOWN };
+    }
+    return aukio::detail_posix_acl(xattr_buf[..n], geteuid());
 }
 
 // Opens the folder at `path` for listing (O_DIRECTORY | O_NOFOLLOW, so a link is refused): the descriptor, NOT_FOLDER

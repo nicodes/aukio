@@ -95,6 +95,8 @@ extern "aukio_libc" {
     fn acl_get_link_np(path: const u8&, ty: i32) -> u64;
     fn acl_to_text(acl: u64, len: u64) -> u64;
     fn acl_free(p: u64) -> i32;
+    // `statfs` with the 64-bit inode layout on both machines (plain `statfs` has the old one on x86-64).
+    fn statfs64(path: const u8&, buf: u8[2176]&) -> i32;
 }
 
 // kqueue filters and flags.
@@ -1053,6 +1055,9 @@ let UNKNOWN:        u64 = 18446744073709551615;
 // Whether the file-system calls can run here: always on macOS.
 fn fs_ready() -> bool { return true; }
 
+// Whether `c` separates path components: `/` only.
+fn fs_sep(c: u8) -> bool { return c == '/'; }
+
 fn attr_list(a: u8[24]&, common: u32, dir: u32) {
     for k in 24 { a[k] = 0; }
     // ATTR_BIT_MAP_COUNT.
@@ -1140,7 +1145,7 @@ fn fs_owner(path: const u8[:]) -> i64 {
     let mode = attr_u32(16) & 4095;
     let dev = attr_u32(4);
     let file = attr_u64(20);
-    if kind == 3 { return kind * 16 + aukio::detail_OWN_UNKNOWN; }
+    if kind == 3 || !local_fs(dev) { return kind * 16 + aukio::detail_OWN_UNKNOWN; }
     if uid != geteuid() { return kind * 16 + aukio::detail_OWN_OTHER; }
     // S_IWGRP | S_IWOTH.
     if mode & 18 != 0 { return kind * 16 + aukio::detail_OWN_SHARED; }
@@ -1169,6 +1174,23 @@ fn fs_owner(path: const u8[:]) -> i64 {
         own = aukio::detail_OWN_UNKNOWN;
     }
     return kind * 16 + own;
+}
+
+var statfs_buf: u8[2176] = [0; 2176];
+
+// Whether the volume of the path in `name_buf`, whose device `getattrlistat` gave as `dev`, keeps owners of its own.
+// `statfs` follows a link at the path, so its file-system id must be that device too.
+fn local_fs(dev: u32) -> bool {
+    if statfs64(name_buf[0], statfs_buf) != 0 { return false; }
+    // struct statfs: f_fsid at 48, f_flags at 64, f_fstypename (16 bytes) at 72.
+    var v: u32 = 0;
+    for i in 4 { v = v | ((statfs_buf[48 + i] as u32) << (8 * i)); }
+    if v != dev { return false; }
+    var flags: u32 = 0;
+    for i in 4 { flags = flags | ((statfs_buf[64 + i] as u32) << (8 * i)); }
+    var e = 72;
+    while e < 88 && statfs_buf[e] != 0 { e += 1; }
+    return aukio::detail_mac_fs_local(statfs_buf[72..e], flags);
 }
 
 // Opens the folder at `path` for listing (O_DIRECTORY | O_NOFOLLOW, so a link is refused): the descriptor, NOT_FOLDER

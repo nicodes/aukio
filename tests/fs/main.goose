@@ -5,6 +5,7 @@
 //     goose run tests/fs/main.goose -- kind <path>
 //     goose run tests/fs/main.goose -- private <path>
 //     goose run tests/fs/main.goose -- owner <path>
+//     goose run tests/fs/main.goose -- owner-as <path> <Linux file-system type>
 //     goose run tests/fs/main.goose -- list <path>
 //     goose run tests/fs/main.goose -- remove <path> <max entries> <max depth>
 //     goose run tests/fs/main.goose -- hook <path> <kind> <folder name> <file path>
@@ -19,6 +20,7 @@
 //     goose run tests/fs/main.goose -- hold-spawn <path> <program> [arguments]
 //     goose run tests/fs/main.goose -- stale-unlock <path a> <path b>
 //     goose run tests/fs/main.goose -- stale-pipe <path> <this program>
+//     goose run tests/fs/main.goose -- lock-forms <path>
 //     goose run tests/fs/main.goose -- locked-remove <path>
 //     goose run tests/fs/main.goose -- hold-remove <path> <milliseconds>
 //     goose run tests/fs/main.goose -- race-starter <folder> <rounds>
@@ -195,6 +197,11 @@ fn main() {
     } else if cmd == "owner" {
         let o = aukio::path_owner(path);
         print("owner: ", o.err, " ", o.kind, " ", o.owner);
+    } else if cmd == "owner-as" {
+        // As if the path were on a file system of the given type (Linux `statfs.f_type`).
+        aukio::detail_fs_type_test = number(a[3]);
+        let o = aukio::path_owner(path);
+        print("owner: ", o.err, " ", o.kind, " ", o.owner);
     } else if cmd == "list" {
         // The whole listing, a bounded read at a time: the open's result, then how many names, in how many calls, the
         // most one call gave, the bytes of all names, the end's result, and whether a closed copy is refused.
@@ -333,6 +340,13 @@ fn main() {
     } else if cmd == "stale-pipe" {
         aukio::spawn_detached(tasks, stale_pipe { path, a[3] });
         aukio::run(tasks);
+    } else if cmd == "lock-forms" {
+        // A lock taken through one form of a path and removed through another: `<path>` then `<path>/`.
+        var l = aukio::try_lock_file(path);
+        var slash: u8[>..] = [];
+        slash.append(path);
+        slash.push('/');
+        print("lock-forms: ", l.err, " ", aukio::remove_locked_file(l.lock, slash[..]));
     } else if cmd == "locked-remove" {
         var l = aukio::try_lock_file(path);
         let copy = l.lock;

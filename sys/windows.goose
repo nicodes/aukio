@@ -79,6 +79,8 @@ extern "kernel32" {
     fn SetFileInformationByHandle(h: u64, class: u32, buf: u64, n: u32) -> i32;
     fn LockFileEx(h: u64, flags: u32, reserved: u32, low: u32, high: u32, overlapped: u64) -> i32;
     fn LocalFree(p: u64) -> u64;
+    fn GetVolumeInformationByHandleW(h: u64, name: u64, n: u32, serial: u64, most: u64, flags: u32&, fs: u64,
+                                     fs_n: u32) -> i32;
 }
 extern "advapi32" {
     fn OpenProcessToken(process: u64, access: u32, token: u64&) -> i32;
@@ -1096,6 +1098,9 @@ fn heap_wide(bytes: const u8[:]) -> u64 {
 
 fn is_sep(b: u8) -> bool { return b == '\\' || b == '/'; }
 
+// Whether `c` separates path components: `\\` or `/`.
+fn fs_sep(c: u8) -> bool { return is_sep(c); }
+
 // The absolute `\\?\` form of folder `dir` (UTF-8; empty means the current folder), as UTF-16 bytes with a backslash
 // at the end, appended to `out`: false when it cannot be made.
 fn long_dir(dir: const u8[:], out: u8[>..]&) -> bool {
@@ -1303,7 +1308,9 @@ fn fs_owner(path: const u8[:]) -> i64 {
     } else if a & FILE_ATTRIBUTE_DEVICE != 0 {
         kind = 4;
     }
-    if kind == 3 {
+    // FILE_PERSISTENT_ACLS: a volume that keeps access lists (not FAT or exFAT).
+    var volume: u32 = 0;
+    if kind == 3 || GetVolumeInformationByHandleW(h, 0, 0, 0, 0, volume, 0, 0) == 0 || volume & 8 == 0 {
         CloseHandle(h);
         return kind * 16 + aukio::detail_OWN_UNKNOWN;
     }
