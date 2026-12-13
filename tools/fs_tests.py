@@ -749,25 +749,32 @@ def namespace_root(tool):
         shutil.copy2(tool.command[0], binary)
         os.chmod(binary, 0o755)
         folder = stage / "theirs"
-        # Groups kept: a namespace made by root forbids setgroups.
-        as_inner = lambda uid: f"setpriv --reuid={uid} --regid={uid} --keep-groups"
-        script = (f"{as_inner(0)} sh -c \"mkdir -m 755 '{folder}' && touch '{folder}/f' && chmod 644 '{folder}/f'\" && "
-                  f"{as_inner(0)} '{binary}' owner '{folder}' && "
-                  f"{as_inner(1000)} '{binary}' owner '{folder}' && {as_inner(1000)} '{binary}' owner '{folder}/f' && "
-                  f"{as_inner(1000)} '{binary}' owner /")
+        make = f"mkdir -m 755 '{folder}' && touch '{folder}/f' && chmod 644 '{folder}/f'"
+        views = (f"'{binary}' owner '{folder}'", f"'{binary}' owner '{folder}/f'", f"'{binary}' owner /")
         if subprocess.run(["unshare", "--map-root-user", "--map-auto", "true"], capture_output=True).returncode == 0:
-            # Inner 0 is the caller, inner 1000 one of its subordinate uids.
-            how = ["unshare", "--map-root-user", "--map-auto", "sh", "-c"]
+            # Inner 0 is the caller, inner 1000 one of its subordinate uids. The shell is inner 0 with the namespace's
+            # capabilities, so setpriv can become either.
+            as_inner = lambda uid: f"setpriv --reuid={uid} --regid={uid} --clear-groups"
+            script = " && ".join([f"{as_inner(0)} sh -c \"{make}\"", f"{as_inner(0)} {views[0]}",
+                                  *(f"{as_inner(1000)} {view}" for view in views)])
+            how = "unshare"
+            done = subprocess.run(["unshare", "--map-root-user", "--map-auto", "sh", "-c", script], capture_output=True,
+                                  text=True)
         elif subprocess.run(["sudo", "-n", "unshare", "--user", "--map-users=0:100001:1", "--map-users=1000:101000:1",
                              "--map-groups=0:100001:1", "--map-groups=1000:101000:1", "true"],
                             capture_output=True).returncode == 0:
-            # Made by root: inner 0 is host 100001, inner 1000 host 101000, neither of them root.
-            how = ["sudo", "-n", "unshare", "--user", "--map-users=0:100001:1", "--map-users=1000:101000:1",
-                   "--map-groups=0:100001:1", "--map-groups=1000:101000:1", "sh", "-c"]
+            # Made by root: inner 0 is host 100001, inner 1000 host 101000, neither of them root. Host root makes the
+            # folder for host 100001; each view is a namespace of its own with the same map, entered by unshare at the
+            # inner uid it names (its shell would have no capabilities to change uid with).
+            how = "sudo"
+            subprocess.run(["sudo", "-n", "sh", "-c", f"{make} && chown -R 100001:100001 '{folder}'"], check=True)
+            enter = lambda uid: (f"sudo -n unshare --user --map-users=0:100001:1 --map-users=1000:101000:1 "
+                                 f"--map-groups=0:100001:1 --map-groups=1000:101000:1 --setuid={uid} --setgid={uid} ")
+            script = " && ".join([enter(0) + views[0], *(enter(1000) + view for view in views)])
+            done = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
         else:
             print("ok fs: path_owner in a user namespace skipped (no mapped user namespace allowed)")
             return
-        done = subprocess.run([*how, script], capture_output=True, text=True)
         lines = done.stdout.strip().splitlines()
         assert done.returncode == 0 and len(lines) == 4, (done.stdout, done.stderr)
         assert lines[0] == "owner: Err.Ok PathKind.Folder Owner.Private false", lines
@@ -776,7 +783,7 @@ def namespace_root(tool):
         # The host's root folder, whose owner the namespace does not map: another owner's, never the system's.
         assert lines[3] in ("owner: Err.Ok PathKind.Folder Owner.Other false",
                             "owner: Err.Ok PathKind.Folder Owner.Unknown false"), lines
-        print(f"ok fs: path_owner: in a user namespace ({how[0]}), its root's folder and file are Unknown to another "
+        print(f"ok fs: path_owner: in a user namespace ({how}), its root's folder and file are Unknown to another "
               f"user, Private to that root; the host's / is {lines[3].split('.')[-1].split()[0]}")
     finally:
         subprocess.run(["sudo", "-n", "rm", "-rf", str(stage)], capture_output=True)
