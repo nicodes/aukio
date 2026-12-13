@@ -46,6 +46,7 @@ extern "kernel32" {
     fn ResetEvent(h: u64) -> i32;
     fn CreateNamedPipeW(name: u64, open_mode: u32, pipe_mode: u32, instances: u32, out_size: u32, in_size: u32, timeout: u32, attrs: u64) -> u64;
     fn CreateFileW(name: u64, access: u32, share: u32, attrs: u64, disposition: u32, flags: u32, template: u64) -> u64;
+    fn DeviceIoControl(h: u64, code: u32, input: u64, in_size: u32, output: u8[16384]&, out_size: u32, got: u32&, overlapped: u64) -> i32;
     fn ReadFile(h: u64, buf: u64, n: u32, got: u64, overlapped: u64) -> i32;
     fn WriteFile(h: u64, buf: u64, n: u32, got: u64, overlapped: u64) -> i32;
     fn GetOverlappedResult(h: u64, overlapped: u64, got: u32&, wait: i32) -> i32;
@@ -1160,17 +1161,24 @@ fn split(path: const u8[:], dir: u8[>..]&, base: u8[>..]&) -> bool {
     return true;
 }
 
-// The whole `\\?\` path of `path` in the heap, NUL-terminated, or 0.
+// The whole `\\?\` path of `path` in the heap, NUL-terminated, or 0. A root (`aukio::detail_win_root`) keeps its
+// trailing backslash.
 fn long_path(path: const u8[:]) -> u64 {
     var dir:  u8[>..] = [];
     var base: u8[>..] = [];
     var all:  u8[>..] = [];
-    if split(path, dir, base) {
+    if aukio::detail_win_root(path) {
+        // A root keeps its trailing backslash (`long_dir` ends with one): without it `\\?\C:` and
+        // `\\?\Volume{...}` name the volume device, and a share is not its root folder.
+        if !long_dir(path, all) { return 0; }
+    } else if split(path, dir, base) {
         if !long_dir(dir, all) { return 0; }
         utf16_bytes(base, all);
     } else {
+        // A path with no last component (`C:`, `\\?\C:`) may still resolve to a root (`C:` when that drive's current
+        // folder is its root): kept as `long_dir` ends it, with its separator, as above; anything else drops it.
         if !long_dir(path, all) { return 0; }
-        all.resize(all.len - 2);
+        if !aukio::detail_win_root_wide(all[..]) { all.resize(all.len - 2); }
     }
     return heap_wide(all);
 }
@@ -1279,9 +1287,10 @@ fn token_sids(out: u8[>..]&) -> bool {
 }
 
 // Who may change what is at `path` (`aukio::path_owner`): the kind code times 16 plus the ownership code (0 private,
-// 1 shared, 2 another owner, 3 unknown), 0 when nothing is there, or the failure. The entry is opened without
-// following a reparse point, with READ_CONTROL only, and its owner and access list are read from that handle
-// (`GetSecurityInfo`); the list is judged by `aukio::detail_acl_bytes`.
+// 1 shared, 2 another owner, 3 unknown, 4 the system's, 5 the system's and shared), plus 8 for a sticky folder, 0 when
+// nothing is there, or the failure. The entry is opened without following a reparse point, with READ_CONTROL only, and
+// its owner and access list are read from that handle (`GetSecurityInfo`); the list is judged by
+// `aukio::detail_acl_bytes` and `aukio::detail_acl_sticky`.
 fn fs_owner(path: const u8[:]) -> i64 {
     let w = long_path(path);
     if w == 0 { return failure(GetLastError() as i32); }
@@ -1322,26 +1331,71 @@ fn fs_owner(path: const u8[:]) -> i64 {
     CloseHandle(h);
     if got != 0 { return failure(got as i32); }
     var own = aukio::detail_OWN_PRIVATE;
+    var sticky = false;
     var mine:   u8[>..] = [];
     var theirs: u8[>..] = [];
     if !token_sids(mine) || !sid_bytes(owner, theirs) {
         own = aukio::detail_OWN_UNKNOWN;
-    } else if !aukio::detail_sid_in(theirs[..], mine[..]) {
-        own = aukio::detail_OWN_OTHER;
-    } else if dacl == 0 {
-        // A NULL access list grants everyone everything.
-        own = aukio::detail_OWN_SHARED;
     } else {
-        var head: u8[8] = [0; 8];
-        peek(head[0], dacl, 8);
-        let size: i64 = head[2] | ((head[3] as i64) << 8);
-        var acl: u8[>..] = [];
-        for k in size { acl.push(0); }
-        if size >= 8 { peek(acl[0], dacl, size as u64); }
-        own = aukio::detail_acl_bytes(acl[..], mine[..]);
+        let me = aukio::detail_sid_in(theirs[..], mine[..]);
+        if !me && !aukio::detail_sid_system(theirs[..]) {
+            own = aukio::detail_OWN_OTHER;
+        } else {
+            // The same test for the caller's own and for the system's.
+            var verdict = aukio::detail_OWN_SHARED;
+            if dacl != 0 {
+                var head: u8[8] = [0; 8];
+                peek(head[0], dacl, 8);
+                let size: i64 = head[2] | ((head[3] as i64) << 8);
+                var acl: u8[>..] = [];
+                for k in size { acl.push(0); }
+                if size >= 8 { peek(acl[0], dacl, size as u64); }
+                verdict = aukio::detail_acl_bytes(acl[..], mine[..]);
+                sticky = kind == 2 && verdict == aukio::detail_OWN_SHARED && aukio::detail_acl_sticky(acl[..], mine[..]);
+            }
+            // A NULL access list (dacl 0) grants everyone everything: shared, never sticky.
+            own = if me { verdict } else { aukio::detail_system(verdict) };
+        }
     }
     LocalFree(sd);
-    return kind * 16 + own;
+    return kind * 16 + own + (if sticky { aukio::detail_OWN_STICKY } else { 0 });
+}
+
+// What FSCTL_GET_REPARSE_POINT reads: MAXIMUM_REPARSE_DATA_BUFFER_SIZE bytes at most.
+var reparse_buf: u8[16384] = [0; 16384];
+
+// The target of the reparse point at `path` (`aukio::read_link`), appended to `out`: 0, NOT_LINK (no reparse point
+// there), GONE (nothing there), LINK_UNSUP (a reparse point that is not a symbolic link or junction, or not in the
+// form `aukio::detail_reparse_target` reads), or the failure. The entry is opened without following it, with
+// FILE_READ_ATTRIBUTES only, and its data read with FSCTL_GET_REPARSE_POINT.
+fn fs_read_link(path: const u8[:], out: u8[>..]&) -> i64 {
+    let w = long_path(path);
+    if w == 0 { return failure(GetLastError() as i32); }
+    // FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+    let h = CreateFileW(w, 128, 7, 0, 3, 33554432 | 2097152, 0);
+    let e = GetLastError();
+    heap_free(w);
+    if h == 18446744073709551615 {
+        if e == 2 || e == 3 { return aukio::detail_FS_GONE; }
+        return failure(e as i32);
+    }
+    let a = handle_attrs(h);
+    if a == 4294967295 {
+        let f = GetLastError();
+        CloseHandle(h);
+        return failure(f as i32);
+    }
+    if a & FILE_ATTRIBUTE_REPARSE == 0 {
+        CloseHandle(h);
+        return aukio::detail_FS_NOT_LINK;
+    }
+    var got: u32 = 0;
+    // FSCTL_GET_REPARSE_POINT.
+    let ok = DeviceIoControl(h, 589992, 0, 0, reparse_buf, 16384, got, 0) != 0;
+    let f = GetLastError();
+    CloseHandle(h);
+    if !ok { return failure(f as i32); }
+    return aukio::detail_reparse_target(reparse_buf[..got as i64], out);
 }
 
 // Opens the folder at `path` for listing, without following a reparse point: the handle, NOT_FOLDER (a reparse point,

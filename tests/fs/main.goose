@@ -196,12 +196,23 @@ fn main() {
         print("kind: ", k.err, " ", k.kind);
     } else if cmd == "owner" {
         let o = aukio::path_owner(path);
-        print("owner: ", o.err, " ", o.kind, " ", o.owner);
+        print("owner: ", o.err, " ", o.kind, " ", o.owner, " ", o.sticky);
     } else if cmd == "owner-as" {
         // As if the path were on a file system of the given type (Linux `statfs.f_type`).
         aukio::detail_fs_type_test = number(a[3]);
         let o = aukio::path_owner(path);
-        print("owner: ", o.err, " ", o.kind, " ", o.owner);
+        print("owner: ", o.err, " ", o.kind, " ", o.owner, " ", o.sticky);
+    } else if cmd == "read-link" {
+        // The target in hexadecimal, so any bytes come through any console.
+        var target: u8[>..] = [];
+        let e = aukio::read_link(path, target);
+        var hex: u8[>..] = [];
+        let digits = "0123456789abcdef";
+        for b in target {
+            hex.push(digits[(b >> 4) as i64]);
+            hex.push(digits[(b & 15) as i64]);
+        }
+        print("link: ", e, " ", target.len, " ", hex[..]);
     } else if cmd == "list" {
         // The whole listing, a bounded read at a time: the open's result, then how many names, in how many calls, the
         // most one call gave, the bytes of all names, the end's result, and whether a closed copy is refused.

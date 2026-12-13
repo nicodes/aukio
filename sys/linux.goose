@@ -96,6 +96,7 @@ extern "aukio_libc" {
     fn getxattr(path: const u8&, name: const u8&, value: u8[1028]&, size: u64) -> i64;
     fn fgetxattr(fd: i32, name: const u8&, value: u8[1028]&, size: u64) -> i64;
     fn lseek(fd: i32, off: i64, whence: i32) -> i64;
+    fn readlink(path: const u8&, buf: u8[4097]&, size: u64) -> i64;
 }
 // `dlsym` finds the address of the C library's `environ`, which a child's environment starts from. It is in libc from
 // glibc 2.34 and in libdl before; libdl.so.2 exists in both and resolves it either way.
@@ -1342,9 +1343,10 @@ fn fs_kind(path: const u8[:]) -> i64 {
     return kind_of(stat_mode());
 }
 
-// Who may change what is at `path` (`aukio::path_owner`): the kind code times 16 plus the ownership code (0 private,
-// 1 shared, 2 another owner, 3 unknown), 0 when nothing is there (ENOENT, ENOTDIR), or the failure. From one `fstat` of
-// an O_PATH | O_NOFOLLOW descriptor, which names the entry itself (a link too) and needs no permission on it.
+// Who may change what is at `path` (`aukio::path_owner`): the kind code times 16 plus the ownership code (0 private, 1
+// shared, 2 another owner, 3 unknown, 4 root's, 5 root's and shared), plus 8 for a folder with S_ISVTX, 0 when nothing
+// is there (ENOENT, ENOTDIR), or the failure. From one `fstat` of an O_PATH | O_NOFOLLOW descriptor, which names the
+// entry itself (a link too) and needs no permission on it.
 fn fs_owner(path: const u8[:]) -> i64 {
     if !cstr(path) { return failure(36); }
     // O_PATH | O_NOFOLLOW | O_CLOEXEC.
@@ -1360,21 +1362,72 @@ fn fs_owner(path: const u8[:]) -> i64 {
         return r;
     }
     let kind = kind_of(stat_mode());
-    var own = aukio::detail_OWN_PRIVATE;
-    if kind == 3 {
-        own = aukio::detail_OWN_UNKNOWN;
-    } else if !local_fs(fd) || geteuid() == overflow_uid() {
-        own = aukio::detail_OWN_UNKNOWN;
-    } else if stat_uid() != geteuid() {
-        own = aukio::detail_OWN_OTHER;
-    } else if stat_mode() & 18 != 0 {
-        // S_IWGRP | S_IWOTH.
-        own = aukio::detail_OWN_SHARED;
-    } else if kind == 2 {
-        own = default_acl(fd, path);
+    let mode = stat_mode();
+    let uid = stat_uid();
+    var own = aukio::detail_OWN_UNKNOWN;
+    var sticky = false;
+    if kind != 3 && local_fs(fd) && geteuid() != overflow_uid() {
+        let mine = uid == geteuid();
+        if !mine && uid != 0 {
+            own = aukio::detail_OWN_OTHER;
+        } else if !mine && !initial_user_namespace() {
+            // Uid 0 is the system only in the initial user namespace; in any other (a rootless container) it is
+            // whoever that namespace maps to 0, an ordinary user of the host.
+            own = aukio::detail_OWN_UNKNOWN;
+        } else {
+            // The same test for the caller's own and for root's: no write bit for group or others (S_IWGRP |
+            // S_IWOTH), and for a folder no default access list that lets anyone else write.
+            var verdict = aukio::detail_OWN_PRIVATE;
+            if mode & 18 != 0 {
+                verdict = aukio::detail_OWN_SHARED;
+            } else if kind == 2 {
+                verdict = default_acl(fd, path);
+            }
+            own = if mine { verdict } else { aukio::detail_system(verdict) };
+        }
+        // S_ISVTX on a folder: only an entry's owner, the folder's owner and root may remove or rename it.
+        sticky = kind == 2 && mode & 512 != 0;
     }
     close(fd);
-    return kind * 16 + own;
+    return kind * 16 + own + (if sticky && own != aukio::detail_OWN_UNKNOWN { aukio::detail_OWN_STICKY } else { 0 });
+}
+
+// Whether this process runs in the initial user namespace, where uid 0 is the real root: /proc/self/ns/user is the
+// initial namespace's file (nsfs, inode PROC_USER_INIT_INO 0xEFFFFFFD), and /proc/self/uid_map, on procfs, maps 0 to
+// 0 (`aukio::detail_uid_map_root`). False when either cannot be read or is not on the file system it must be on: a
+// /proc that is not the kernel's (a tmpfs or folders mounted over it) cannot pass either check, and only a process
+// with mount rights in this process's own namespaces could bind another real nsfs or procfs file there. A namespace
+// nested in one whose 0 is the real root (its map reads 0 0 relative to its parent) fails the first check, so it
+// counts as not initial: its uid 0 is then `Unknown`, never `System`. Read on every call, not cached: a process may
+// move to another user namespace (`unshare`, `setns`), though a namespace's map never changes once written.
+fn initial_user_namespace() -> bool {
+    var name: u8[>..] = [];
+    name.append("/proc/self/ns/user");
+    name.push(0);
+    // O_PATH | O_CLOEXEC: the namespace file the magic link names.
+    let ns = fs_open(name[0], 2097152 | 524288, 0);
+    if ns < 0 { return false; }
+    var magic: i64 = 0;
+    let ok = fstatfs(ns, statfs_buf) == 0 && stat_fd(ns) == 0;
+    if ok { for i in 4 { magic = magic | ((statfs_buf[i] as i64) << (8 * i)); } }
+    let inode = stat_ino();
+    close(ns);
+    // NSFS_MAGIC.
+    if !ok || magic != 1853056627 || inode != 4026531837 { return false; }
+    name.clear();
+    name.append("/proc/self/uid_map");
+    name.push(0);
+    let f = fs_open(name[0], 524288, 0);
+    if f < 0 { return false; }
+    magic = 0;
+    let on_proc = fstatfs(f, statfs_buf) == 0;
+    if on_proc { for i in 4 { magic = magic | ((statfs_buf[i] as i64) << (8 * i)); } }
+    var buf: u8[256] = [0; 256];
+    let n = read_buf(f, buf[0], 256);
+    close(f);
+    // PROC_SUPER_MAGIC; a map that fills the buffer is not read.
+    if !on_proc || magic != 40864 || n <= 0 || n >= 256 { return false; }
+    return aukio::detail_uid_map_root(buf[..n]);
 }
 
 var statfs_buf: u8[128] = [0; 128];
@@ -1462,6 +1515,25 @@ fn proc_entry_is(dev: u64, ino: u64) -> bool {
 fn acl_verdict(n: i64, e: i32) -> i64 {
     if n < 0 { return if e == 61 || e == 95 { aukio::detail_OWN_PRIVATE } else { aukio::detail_OWN_UNKNOWN }; }
     return aukio::detail_posix_acl(xattr_buf[..n], geteuid());
+}
+
+var link_buf: u8[4097] = [0; 4097];
+
+// The target of the link at `path` (`aukio::read_link`), appended to `out`: 0, NOT_LINK (EINVAL: not a link), GONE
+// (ENOENT, ENOTDIR), LINK_UNSUP when it fills the whole buffer (`readlink` cuts a longer target short without saying
+// so, and a target of LINK_MAX + 1 bytes or more is not reported), or the failure.
+fn fs_read_link(path: const u8[:], out: u8[>..]&) -> i64 {
+    if !cstr(path) { return failure(36); }
+    let n = readlink(name_buf[0], link_buf, 4097);
+    if n < 0 {
+        let e = errno();
+        if e == 22 { return aukio::detail_FS_NOT_LINK; }
+        if e == 2 || e == 20 { return aukio::detail_FS_GONE; }
+        return failure(e);
+    }
+    if n >= 4097 { return aukio::detail_FS_LINK_UNSUP; }
+    out.append(link_buf[..n]);
+    return 0;
 }
 
 // Opens the folder at `path` for listing (O_DIRECTORY | O_NOFOLLOW, so a link is refused): the descriptor, NOT_FOLDER
