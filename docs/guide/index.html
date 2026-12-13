@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, child processes, and a deterministic simulation backend.">
+  <meta name="description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, child processes, file-system calls safe against links, and a deterministic simulation backend.">
   <meta name="theme-color" content="#101419">
   <meta property="og:title" content="Guides · Aukio">
-  <meta property="og:description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, child processes, and a deterministic simulation backend.">
+  <meta property="og:description" content="An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, child processes, file-system calls safe against links, and a deterministic simulation backend.">
 
   <title>Guides · Aukio</title>
   <link rel="canonical" href="https://nicodes.github.io/aukio/guide/">
@@ -50,7 +50,7 @@
 <a href="#terminal-safety">A full-screen terminal stays yours</a>
 <a href="#sim-children">Scripted children in tests</a>
 <a href="#platform-processes">Platform notes</a></div></details>
-      <details open><summary>Files and folders safe against links</summary><div class="on-page-subsections" role="group" aria-label="Files and folders safe against links topics"><a href="#files">Four calls</a>
+      <details open><summary>Files and folders safe against links</summary><div class="on-page-subsections" role="group" aria-label="Files and folders safe against links topics"><a href="#files">Five calls</a>
 <a href="#files-recipe">A private folder whose owner can be checked</a>
 <a href="#remove-tree">Removing a tree</a>
 <a href="#files-claims">What an attacker can and cannot make these calls do</a>
@@ -530,54 +530,135 @@ let reply = aukio::read_until(from.pipe, 0, message);         // `message` may b
 </section>
 <section>
   <h2 id="files">Files and folders safe against links</h2>
-  <h3 id="files-why">Four calls</h3>
-  <p>A program that makes a private working folder, removes it afterwards, and clears away folders left by a copy of itself that was killed needs more than a recursive delete: a link planted in the tree (or put there while the removal runs) must never send the removal outside it, and "is the program that made this folder still alive" needs an answer the system keeps honest. Aukio has four plain calls for that. They block while they work, need no task table, and under the simulation backend they still use the real file system.</p>
+  <h3 id="files-why">Five calls</h3>
+  <p>A program that makes a private working folder, removes it afterwards, and clears away folders left by a copy of itself that was killed needs more than a recursive delete. A link planted in the tree, or put there while the removal runs, must never send the removal outside it. And the question "is the program that made this folder still alive" needs an answer that the system keeps honest. Aukio has five plain calls for this. They block while they work, need no task table, and still use the real file system under the simulation backend.</p>
   <ul>
-    <li><code>aukio::path_kind(path)</code> says what is at a path without following a link there: an <code>aukio::PathInfo</code> with an error and an <code>aukio::PathKind</code>, one of <code>Missing</code>, <code>File</code>, <code>Folder</code>, <code>Link</code> and <code>Other</code>. On Windows every reparse point (symbolic link, junction, mount point, cloud placeholder) is a <code>Link</code>. The answer can be out of date as soon as it is given, so never use it to decide whether to follow a path.</li>
-    <li><code>aukio::create_private_dir(path)</code> creates exactly one folder that only the calling user can use, or fails with <code>existed</code> when anything is at the path, a dangling link included. On Linux and macOS the folder is mode 0700 from its first moment, whatever the umask.</li>
-    <li><code>aukio::remove_tree(path, limits, failure)</code> removes a file, a link (the link itself) or a folder with everything in it, and never follows a link to do it.</li>
-    <li><code>aukio::try_lock_file(path)</code> takes an exclusive lock on a lock file, creating it owner-only when it is missing; <code>Err.Again</code> means someone holds it. The system drops the lock when its holder ends, however it ends, so "is the owner alive" becomes "can I take its lock". <code>aukio::unlock_file</code> releases it.</li>
+    <li><code>aukio::path_kind(path)</code> says what is at a path without following a link there. It returns an <code>aukio::PathInfo</code> holding an error and an <code>aukio::PathKind</code>: <code>Missing</code>, <code>File</code>, <code>Folder</code>, <code>Link</code> or <code>Other</code>. On Windows every reparse point (symbolic link, junction, mount point, cloud placeholder) is a <code>Link</code>. The answer can be out of date as soon as it is given, so never use it to decide whether to follow a path.</li>
+    <li><code>aukio::create_private_dir(path)</code> creates exactly one folder that only the calling user can use. If anything is already at the path, a dangling link included, it fails with <code>existed</code> set. On Linux and macOS the folder is mode 0700 when the call returns, whatever the umask, and is never wider at any moment. The call never changes the umask.</li>
+    <li><code>aukio::remove_tree(path, limits, failure)</code> removes a file, a link (the link itself), or a folder with everything in it. It never follows a link and never enters a mount point.</li>
+    <li><code>aukio::try_lock_file(path)</code> takes an exclusive lock on a lock file, creating it owner-only when it is missing, and checks that the path still names the file it locked. <code>Err.Again</code> means someone else holds the lock. The system drops a lock when its holder ends, however it ends, so "is the owner alive" becomes "can I take its lock".</li>
+    <li><code>aukio::unlock_file(lock)</code> releases a lock. <code>aukio::remove_locked_file(lock, path)</code> deletes the lock file, but only if the path still names the file it locked, and then releases the lock. Both take the <code>aukio::FileLock</code> by reference and clear it. A lock that is not held is ignored, so a stale copy can never close a descriptor that now belongs to something else.</li>
   </ul>
   <h3 id="files-recipe">A private folder whose owner can be checked</h3>
-  <p>Take the lock first, then make the folder, and keep the lock for as long as the folder is in use. Another copy of the program that finds the folder tries the lock: if it gets it, the owner is gone and the folder can be removed. Keep both in a folder only the user can write (a per-user cache folder), not the shared temporary folder.</p>
-  <pre tabindex="0"><code>// Making one: `name` is random; a lock taken by someone else means pick another name.
-let lock = aukio::try_lock_file(lock_path);               // "&lt;cache&gt;/browser-&lt;name&gt;.lock"
-guard lock.err == aukio::Err.Ok else { return; }
-let made = aukio::create_private_dir(folder_path);        // "&lt;cache&gt;/browser-&lt;name&gt;"
+  <p>Take the lock first, then make the folder, and hold the lock for as long as the folder is in use. Another copy of the program that finds a lock file tries to take its lock. If it gets the lock, the owner is gone: it removes the folder, then the lock file through the lock. Keep both in a folder only the user can write, such as a per-user cache folder, not the shared temporary folder.</p>
+  <pre tabindex="0"><code>// Making one: `name` is new and random, never reused.
+var lock = aukio::try_lock_file(lock_path);              // "&lt;cache&gt;/browser-&lt;name&gt;.lock"
+guard lock.err == aukio::Err.Ok else { return; }          // Again: pick another name
+let made = aukio::create_private_dir(folder_path);       // "&lt;cache&gt;/browser-&lt;name&gt;"
 guard made.err == aukio::Err.Ok else { aukio::unlock_file(lock.lock); return; }
-// ... use the folder; at the end, remove it, then the lock file, then unlock.
+// ... use the folder, holding the lock; when done:
+aukio::remove_tree(folder_path, aukio::TreeLimits {}, failure);
+aukio::remove_locked_file(lock.lock, lock_path);
 
 // Clearing stale ones: for each "browser-*.lock" in the cache folder.
-let other = aukio::try_lock_file(stale_lock_path);
-if other.err == aukio::Err.Ok {                            // its owner is gone
+var other = aukio::try_lock_file(stale_lock_path);
+if other.err == aukio::Err.Ok {                           // its owner is gone
     let r = aukio::remove_tree(stale_folder_path, aukio::TreeLimits {}, failure);
     if r.end == aukio::TreeEnd.Done || r.end == aukio::TreeEnd.Missing {
-        aukio::remove_tree(stale_lock_path, aukio::TreeLimits { 1, 0 }, failure);   // the lock file, while held
+        aukio::remove_locked_file(other.lock, stale_lock_path);
+    } else {
+        aukio::unlock_file(other.lock);                    // try again another time
     }
-    aukio::unlock_file(other.lock);
 }</code></pre>
-  <p>Give every folder a new random name and never reuse one: a lock file is deleted while its lock is held, and a second sweeper that opened it a moment earlier can still lock the deleted file, which is harmless only while no new owner can take the same name. Remove the folder before its lock file, so a folder never outlives the file that says whether its owner lives.</p>
+  <p>Between programs that all use these calls, this guarantees:</p>
+  <ul>
+    <li>A folder made after its lock was taken is never removed while its maker lives.</li>
+    <li>A lock file that a sweeper removes is always the very file the sweeper locked.</li>
+  </ul>
+  <p>It holds because:</p>
+  <ul>
+    <li><code>try_lock_file</code> returns a lock only after checking, with the lock held, that the path still names the locked file (device and inode; volume and file id on Windows). This catches a lock file that a sweeper deleted between the opener's open and its lock. In that case the call opens the path again, a few times at most, and then reports <code>Again</code>.</li>
+    <li>While that lock is held, no other caller can lock the file, so none can remove it with <code>remove_locked_file</code>.</li>
+    <li>The sweeper removes the folder before the lock file, so a folder never outlives the file that says whether its owner lives.</li>
+  </ul>
+  <p>Aukio's tests run a starter against two hostile sweepers for thousands of rounds, with the sweepers locking lock files just as the starter creates them. No live folder is ever lost and nothing is left behind. Without the identity check, the same test loses live folders in every run. Give every folder a new name: a sweeper can create a lock file for a name nobody uses any more, take its lock, find no folder, and remove the lock file again. That is harmless, but only while no new owner can choose the same name.</p>
+  <p>There is no separate call to remove one file. <code>remove_tree</code> on a file or link path removes exactly that entry without following it, and <code>remove_locked_file</code> covers lock files.</p>
   <h3 id="remove-tree">Removing a tree</h3>
-  <p><code>aukio::remove_tree</code> resolves the path you give it once, to open the folder that holds it; below that it never resolves a path again. Every entry is opened relative to its open folder, a folder is entered only by an open that refuses a link at that very moment, and everything else, links included, is removed as an entry. Links in the path's own parent folders are followed like in any path, so pass a path whose parents only trusted users can change. It does not enter a folder on another file system (a mount point) and counts that as a failure.</p>
-  <p>It removes what the calling user may remove and carries on past what it may not: an entry in a read-only folder, a folder it may not list, another user's file in a sticky shared folder. Those are counted in <code>failed</code>; the first one's error is in <code>err</code> and its path, relative to the root, in the first <code>failure_n</code> bytes of the <code>failure</code> slice you passed. The folders above a failure stay. The result's <code>end</code> is <code>Done</code>, <code>Missing</code> (nothing was there), <code>EntryLimit</code>, <code>DepthLimit</code> or <code>Failed</code>.</p>
-  <p><code>aukio::TreeLimits</code> bounds the work: <code>max_entries</code> (100,000 by default) counts every entry looked at, and <code>max_depth</code> (64 by default, at most 1024) how deep below the root it goes. A folder deeper than that is left, with its parents, and the result is <code>DepthLimit</code>. Each level holds one open descriptor, so a deep tree needs that many free descriptors (macOS allows 256 by default). The call blocks for about 10 µs per entry on Linux (30,000 files in one folder take about 0.35 s); in a game loop, pass a <code>max_entries</code> of a few hundred and call it once per frame until it returns <code>Done</code> or <code>Missing</code>. Each call starts again from the root, and what is already gone costs nothing.</p>
+  <p><code>aukio::remove_tree</code> resolves the path you give it once, to open the folder that holds it. Below that it never resolves a path again:</p>
+  <ul>
+    <li>Every entry is opened relative to its open folder.</li>
+    <li>A folder is entered only through an open that refuses a link at that very moment.</li>
+    <li>Everything else, links included, is removed as an entry.</li>
+  </ul>
+  <p>It never enters a mount point, the root included, and counts each one as a failure with <code>Err.Unsupported</code>, leaving it in place. Links in the path's own parent folders are followed like in any path, so pass a path whose parents only trusted users can change.</p>
+  <p>It removes what the calling user may remove and carries on past what it may not: an entry in a read-only folder, a folder it may not list, another user's file in a sticky shared folder. Those are counted in <code>failed</code>. The first one's error is in <code>err</code>, and its path, relative to the root, is in the first <code>failure_n</code> bytes of the <code>failure</code> slice you passed. The folders above a failure stay. The result's <code>end</code> is one of:</p>
+  <ul>
+    <li><code>Done</code>: everything was removed.</li>
+    <li><code>Missing</code>: nothing was there.</li>
+    <li><code>EntryLimit</code> or <code>DepthLimit</code>: a limit stopped it.</li>
+    <li><code>Failed</code>: the walk finished, but some entries could not be removed.</li>
+  </ul>
+  <p><code>aukio::TreeLimits</code> bounds the work:</p>
+  <ul>
+    <li><code>max_entries</code> (100,000 by default) counts every entry looked at.</li>
+    <li><code>max_depth</code> (64 by default, at most 1024) is how deep below the root it goes. A folder deeper than that is left, with its parents, and the result is <code>DepthLimit</code>.</li>
+  </ul>
+  <p>Folders are read a bounded chunk at a time: at most 4 KiB of names, about 170 entries, per read. So whatever the size of a folder, one call makes at most <code>max_entries</code> entry operations and about <code>max_entries</code> folder reads. It holds one open descriptor and one chunk, about 8 KiB, per level. A deep tree therefore needs as many free descriptors as it has levels; macOS allows 256 by default.</p>
+  <p>On Linux a call costs about 10 µs per entry removed: 30,000 files in one folder take about 0.25 s. A call with <code>max_entries</code> of 5 on a folder of 200,000 entries takes about 0.15 ms. In a game loop, pass a <code>max_entries</code> of a few hundred and call it once per frame until it returns <code>Done</code> or <code>Missing</code>. Each call starts again from the root; entries already removed cost nothing, but entries it could not remove are looked at again. A call that ends with <code>EntryLimit</code> having removed nothing has made no progress, so stop or raise the limit.</p>
   <pre tabindex="0"><code>var failure: u8[1024] = [0; 1024];
 let r = aukio::remove_tree(path, aukio::TreeLimits { 300, 64 }, failure);   // one frame's share
 if r.end == aukio::TreeEnd.Failed { print("left: ", failure[..r.failure_n], " ", r.err); }</code></pre>
   <h3 id="files-claims">What an attacker can and cannot make these calls do</h3>
   <p>The attacker here is another local user, or an untrusted process of the same user, who can create, rename and remove entries in the folder that holds the path or anywhere inside the tree, including while the call runs.</p>
   <ul>
-    <li><strong><code>remove_tree</code></strong> never removes, truncates or changes anything outside the tree it walks, and never follows a link: no path below the root is resolved again, a link at any depth (the root included) is removed itself, and a folder is entered only through an open that refuses a link and anything that is not a folder at that instant. A folder swapped for a link after it was listed is removed as a link; one swapped after it was opened is walked through the descriptor already open. The attacker can make it remove entries they put in the tree themselves, remove a folder of yours that they moved into the tree (which needs write access to that folder's old place, where they could already have deleted it), leave entries behind, fail, or use up its limits. A hard link inside the tree to a file elsewhere is one name of that file: removing it removes that name only.</li>
-    <li><strong><code>create_private_dir</code></strong> either creates a new folder of yours (mode exactly 0700 on Linux and macOS) or fails; it never changes anything that already existed and never creates through a link. In a parent writable by others without the sticky bit, the attacker can rename the new folder away and put something else at the name before the call returns: the call then fails, or succeeds for a folder of yours they moved there. Use a parent only you can write, or a sticky one.</li>
-    <li><strong><code>try_lock_file</code></strong> never opens through a final link, never locks or creates anything but a regular file, and never reads, writes or truncates it. An attacker who can write in its folder can hold the lock forever (so the folder looks alive: safe, nothing is removed) or replace the lock file so that two processes lock two different files (so keep lock files where only you can write).</li>
+    <li><strong><code>remove_tree</code></strong>
+      <ul>
+        <li>It never removes, truncates or changes anything outside the tree it walks, and never follows a link. No path below the root is resolved again. A link at any depth, the root included, is removed itself. A folder is entered only through an open that refuses a link, and anything that is not a folder, at that instant.</li>
+        <li>A folder swapped for a link after it was listed is removed as a link. One swapped after it was opened is walked through the descriptor already open.</li>
+        <li>It never enters a mount point, so a bind mount of another tree inside this one, or at its root, is left alone.</li>
+        <li>What the attacker can make it do:
+          <ul>
+            <li>remove entries they put in the tree themselves;</li>
+            <li>remove a folder of yours that they moved into the tree (that needs write access to the folder's old place, where they could already have deleted it);</li>
+            <li>leave entries behind, fail, or use up its limits.</li>
+          </ul>
+        </li>
+        <li>A hard link inside the tree to a file elsewhere is one name of that file: removing it removes that name only.</li>
+      </ul>
+    </li>
+    <li><strong><code>create_private_dir</code></strong>
+      <ul>
+        <li>It either creates a new folder of yours, mode exactly 0700 on Linux and macOS when it returns, or fails. It never creates through a link.</li>
+        <li>In a parent writable by others without the sticky bit, an attacker can rename the new folder away and put something else at the name before the call returns. The call then fails, or succeeds for a folder of yours that they moved there. Use a parent only you can write, or a sticky one.</li>
+      </ul>
+    </li>
+    <li><strong><code>try_lock_file</code> and <code>remove_locked_file</code></strong>
+      <ul>
+        <li><code>try_lock_file</code> never opens through a final link, and never locks or creates anything but a regular file of yours. It never reads, writes or truncates the file, and an open never makes a terminal the controlling terminal.</li>
+        <li><code>remove_locked_file</code> removes the path only while it names the locked file.</li>
+        <li>An attacker who can write in the lock file's folder can hold the lock forever, so the folder looks alive. That is safe: nothing is removed.</li>
+        <li>That attacker can also replace the lock file between a holder's check and later use, so that two processes lock two different files. So keep lock files where only you can write.</li>
+      </ul>
+    </li>
     <li><strong><code>path_kind</code></strong> reports what was there at that instant and nothing more.</li>
   </ul>
   <h3 id="platform-files">Platform notes</h3>
   <ul>
-    <li><strong>Linux</strong> walks with <code>openat(O_DIRECTORY | O_NOFOLLOW)</code>, raw <code>getdents64</code> and <code>unlinkat</code>, and checks devices with <code>fstatat</code> (the system call, so older C libraries work too). The lock is <code>flock</code>; on NFS Linux emulates it with byte-range locks, which are only as reliable as the server.</li>
-    <li><strong>macOS</strong> does the same with <code>getattrlistbulk</code> for listings and <code>getattrlistat</code> for kinds, owners and devices (macOS 10.10 or later).</li>
-    <li><strong>Windows</strong> opens every entry relative to its folder's handle with <code>NtCreateFile</code> and <code>FILE_OPEN_REPARSE_POINT</code>, decides from that handle what it is, enters a folder only when it is not a reparse point, and deletes through the handle with POSIX semantics (read-only files included; older file systems fall back to the classic delete, which refuses read-only files). Paths are made absolute with <code>\\?\</code> in front, so long paths, reserved names such as <code>NUL</code> and trailing dots and spaces work. <code>create_private_dir</code> gives the folder a protected access list granting full control to your account only, inherited by everything inside; administrators can still take it by privilege, and a file system without access lists (FAT, exFAT) protects nothing. The lock is <code>LockFileEx</code> on one byte far past the end of the file; Windows releases it soon after the holder ends, not always at once.</li>
-    <li><strong>Children</strong> started with <code>aukio::spawn_process</code> never hold a lock: the descriptor is close-on-exec and the Windows handle is not inherited. A child forked without exec by other code would share the lock while it lives.</li>
+    <li><strong>Linux</strong> (x86_64 and aarch64 only; on any other machine every call returns <code>Err.Unsupported</code> rather than guess flag values):
+      <ul>
+        <li>The walk uses <code>openat(O_DIRECTORY | O_NOFOLLOW)</code>, raw <code>getdents64</code> and <code>unlinkat</code>.</li>
+        <li>A folder is refused as a mount point when <code>statx</code> calls it the root of a mount (<code>STATX_ATTR_MOUNT_ROOT</code>), or when its mount id differs from the root's parent's (<code>stx_mnt_id</code>, Linux 5.8, or else the <code>mnt_id</code> line of <code>/proc/self/fdinfo</code>, Linux 3.15). Only without both, which means a kernel before 3.15 or no <code>/proc</code>, does it compare devices alone, and then a bind mount of the same file system is not seen.</li>
+        <li><code>create_private_dir</code> opens the new folder with <code>O_PATH | O_NOFOLLOW</code>. When the umask took bits it should not have, it sets 0700 through <code>/proc/self/fd</code>; without <code>/proc</code> it then fails and leaves the narrower folder.</li>
+        <li>The lock is <code>flock</code>, opened with <code>O_NOFOLLOW | O_NOCTTY</code>. A lock file owned by another user is refused. On NFS, Linux emulates <code>flock</code> with byte-range locks, which are only as reliable as the server.</li>
+      </ul>
+    </li>
+    <li><strong>macOS</strong> (10.10 or later):
+      <ul>
+        <li>It does the same with <code>getattrlistbulk</code> for listings, and <code>getattrlistat</code> and <code>fgetattrlist</code> for kinds, owners, devices, file ids and mount status. A mount point or an automount trigger is never entered.</li>
+        <li>When the umask took the owner's own read or search bit, <code>create_private_dir</code> sets 0700 by path with <code>fchmodat(AT_SYMLINK_NOFOLLOW)</code> before it can open the folder. In a parent others can write, an attacker could swap the entry in that moment for one of yours, which would then get mode 0700.</li>
+      </ul>
+    </li>
+    <li><strong>Windows:</strong>
+      <ul>
+        <li>Every entry is opened relative to its folder's handle with <code>NtCreateFile</code> and <code>FILE_OPEN_REPARSE_POINT</code>, and what it is gets decided from that handle. A folder is entered only when it is not a reparse point; mount points are reparse points.</li>
+        <li>Deletion goes through the handle with POSIX semantics, read-only files included. Older file systems fall back to the classic delete, which refuses read-only files.</li>
+        <li>Paths are made absolute with <code>\\?\</code> in front, so long paths, reserved names such as <code>NUL</code>, and trailing dots and spaces work.</li>
+        <li><code>create_private_dir</code> gives the folder a protected access list granting full control to your account only, inherited by everything inside. Administrators can still take it by privilege, and a file system without access lists (FAT, exFAT) protects nothing.</li>
+        <li>The lock is <code>LockFileEx</code> on one byte far past the end of the file. Its identity check uses the volume serial number and the 128-bit file id (Windows 8 or later). Its owner is not checked, because an elevated administrator's files belong to the Administrators group. Windows releases the lock soon after the holder ends, not always at once.</li>
+      </ul>
+    </li>
+    <li><strong>Children</strong> started with <code>aukio::spawn_process</code> never hold a lock: the descriptor is close-on-exec, and the Windows handle is not inherited. A child forked without exec by other code would share the lock while it lives.</li>
+    <li><strong>Threads:</strong> the calls are for one thread at a time, like the rest of the runtime.</li>
     <li><strong>Network file systems:</strong> use the lock for liveness on local file systems only.</li>
   </ul>
 </section>

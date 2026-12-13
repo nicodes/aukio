@@ -82,16 +82,16 @@ extern "aukio_libc" {
     fn access(path: const u8&, mode: i32) -> i32;
     // The file-system primitives (3.18). `openat` and `open` take a mode only with O_CREAT; a fixed last argument
     // works on both Linux ABIs (draft 11). `fstatat` is the raw system call, since a C library before glibc 2.33 has no
-    // `fstatat` symbol.
+    // `fstatat` symbol; `statx` is the raw system call too (Linux 4.11).
     fn fs_openat(dirfd: i32, name: const u8&, flags: i32, mode: u32) -> i32 = "openat";
     fn fs_open(path: const u8&, flags: i32, mode: u32) -> i32 = "open";
     fn fs_stat(nr: i64, dirfd: i64, name: const u8&, buf: u8[144]&, flags: i64) -> i64 = "syscall";
     fn unlinkat(dirfd: i32, name: const u8&, flags: i32) -> i32;
     fn mkdir(path: const u8&, mode: u32) -> i32;
-    fn fchmod(fd: i32, mode: u32) -> i32;
+    fn fs_statx(nr: i64, dirfd: i64, name: const u8&, flags: i64, mask: i64, buf: u8[256]&) -> i64 = "syscall";
+    fn chmod(path: const u8&, mode: u32) -> i32;
     fn flock(fd: i32, op: i32) -> i32;
     fn geteuid() -> u32;
-    fn umask(mask: u32) -> u32;
     fn lseek(fd: i32, off: i64, whence: i32) -> i64;
 }
 // `dlsym` finds the address of the C library's `environ`, which a child's environment starts from. It is in libc from
@@ -164,11 +164,9 @@ fn clock_ns() -> i64 {
 // ignores SIGPIPE (a write to a closed pipe returns an error instead of killing the program) and notes the signal
 // mask the process started with.
 fn init() {
-    var u: u8[1600] = [0; 1600];
-    uname(u);
-    // utsname fields are 65 bytes each; the machine name is the fifth.
-    let m = u[260];
-    if m == 120 || m == 105 { record = 12; data_off = 4; } else { record = 16; data_off = 8; }
+    // epoll_event is packed only on x86-64. Other machines get the natural layout; the backend is built and tested for
+    // x86_64 and aarch64 only (see `linux_arch`).
+    if linux_arch() == 1 { record = 12; data_off = 4; } else { record = 16; data_off = 8; }
     ep = epoll_create1(524288);
     aukio::detail_require(ep >= 0, "aukio: epoll_create1 failed");
     timer_fd = timerfd_create(1, 526336);
@@ -976,10 +974,12 @@ var child_old:  u8[128] = [0; 128];
 fn cloexec_rest(targets: const u8[:], proc_path: u64, dirents: u64, limit: i64) {
     // When the listing cannot be read to its end (getdents64 fails at once or partway), the bounded loop below marks
     // every number instead. O_RDONLY | O_DIRECTORY | O_CLOEXEC, where O_DIRECTORY is 0x10000 on x86-64 and 0x4000 on
-    // arm64.
-    let dfd = open_at(proc_path, (if record == 12 { 65536 } else { 16384 }) | 524288);
+    // arm64; on a machine whose values are not known here (`linux_arch` is 0) the listing is skipped and every number
+    // is marked. `linux_arch` was found by `init`, before the fork.
+    let machine = linux_arch();
+    let dfd = if machine == 0 { -1 } else { open_at(proc_path, (if machine == 1 { 65536 } else { 16384 }) | 524288) };
     if dfd >= 0 {
-        let nr: i64 = if record == 12 { 217 } else { 61 };
+        let nr: i64 = if machine == 1 { 217 } else { 61 };
         var head:     u8[48] = [0; 48];
         var complete: bool   = false;
         loop {
@@ -1174,29 +1174,46 @@ fn reap_orphans() {
 
 // ---- file system (3.18) ----
 //
-// The primitives under `aukio::path_kind`, `aukio::create_private_dir`, `aukio::remove_tree` and `aukio::try_lock_file`.
-// Every entry below a removal's root is reached relative to an open folder descriptor: `openat` with O_NOFOLLOW and
-// O_DIRECTORY, so a link is never followed and only a folder is entered; `unlinkat` removes an entry by name, which
-// for a link removes the link. These calls work without `init`, so the machine is found here too.
+// The primitives under `aukio::path_kind`, `aukio::create_private_dir`, `aukio::remove_tree`, `aukio::try_lock_file`
+// and `aukio::remove_locked_file`. Every entry below a removal's root is reached relative to an open folder
+// descriptor: `openat` with O_NOFOLLOW and O_DIRECTORY, so a link is never followed and only a folder is entered;
+// `unlinkat` removes an entry by name, which for a link removes the link. A folder that is the root of a mount, or on
+// another mount than the removal's parent, is never entered (`statx`, else /proc/self/fdinfo, else the device). These
+// calls work without `init`, so the machine is found here too.
 
-// 1 on x86-64, 2 on arm64, 0 until known: the open flags and the `stat` layout differ.
-var fs_arch:  i64      = 0;
-var stat_buf: u8[144]  = [0; 144];
-var name_buf: u8[4097] = [0; 4097];
-// The getdents64 buffer, made once.
-var dents: u64 = 0;
-let DENTS:    i64 = 32768;
-let AT_FDCWD: i64 = -100;
+// The machine, as `aukio::detail_linux_arch` classifies uname's machine field: 1 x86_64, 2 aarch64, 0 anything else
+// (whose flag values, system-call numbers and `stat` layout are not known here); -1 until found.
+var arch: i64 = -1;
 
-fn fs_x86() -> bool {
-    if fs_arch == 0 {
+fn linux_arch() -> i64 {
+    if arch < 0 {
         var u: u8[1600] = [0; 1600];
         uname(u);
-        let m = u[260];
-        fs_arch = if m == 120 || m == 105 { 1 } else { 2 };
+        // utsname fields are 65 bytes each; the machine name is the fifth, NUL-terminated.
+        var e = 260;
+        while e < 324 && u[e] != 0 { e += 1; }
+        arch = aukio::detail_linux_arch(u[260..e]);
     }
-    return fs_arch == 1;
+    return arch;
 }
+
+// Whether the file-system calls can run on this machine.
+fn fs_ready() -> bool { return linux_arch() > 0; }
+
+fn fs_x86() -> bool { return linux_arch() == 1; }
+
+var stat_buf:   u8[144]  = [0; 144];
+var statx_buf:  u8[256]  = [0; 256];
+var name_buf:   u8[4097] = [0; 4097];
+var fdinfo_buf: u8[1024] = [0; 1024];
+// The getdents64 buffer, made once: one read returns at most this many bytes of records.
+var dents: u64 = 0;
+let DENTS:    i64 = 4096;
+let AT_FDCWD: i64 = -100;
+// Mount identities are tagged by where they came from, so that two kinds never compare equal; UNKNOWN never matches.
+let MOUNT_ID:  u64 = 4611686018427387904;
+let MOUNT_DEV: u64 = 2305843009213693952;
+let UNKNOWN:   u64 = 18446744073709551615;
 
 fn o_directory() -> i32 { return if fs_x86() { 65536 } else { 16384 }; }
 fn o_nofollow() -> i32 { return if fs_x86() { 131072 } else { 32768 }; }
@@ -1211,6 +1228,22 @@ fn cstr(text: const u8[:]) -> bool {
     return true;
 }
 
+// `prefix` and then the decimal digits of `n` with a NUL after them in `name_buf`.
+fn cstr_number(prefix: const u8[:], n: i64) {
+    for k in prefix.len { name_buf[k] = prefix[k]; }
+    var digits: u8[24] = [0; 24];
+    var d = 0;
+    var v = n;
+    loop {
+        digits[d] = ('0' + (v % 10)) as! u8;
+        d += 1;
+        v = v / 10;
+        if v == 0 { break; }
+    }
+    for k in d { name_buf[prefix.len + k] = digits[d - 1 - k]; }
+    name_buf[prefix.len + d] = 0;
+}
+
 // `fstatat(dirfd, name_buf, flags)` into `stat_buf`: zero or the failure.
 fn stat_name(dirfd: i64, flags: i64) -> i64 {
     let nr: i64 = if fs_x86() { 262 } else { 79 };
@@ -1218,16 +1251,66 @@ fn stat_name(dirfd: i64, flags: i64) -> i64 {
     return 0;
 }
 
-// `fstat(fd)` into `stat_buf` (AT_EMPTY_PATH).
+// `fstat(fd)` into `stat_buf` (AT_EMPTY_PATH; works on an O_PATH descriptor too).
 fn stat_fd(fd: i64) -> i64 {
     name_buf[0] = 0;
     return stat_name(fd, 4096);
 }
 
 fn stat_u32(off: i64) -> u32 { var v: u32 = 0; for i in 4 { v = v | ((stat_buf[off + i] as u32) << (8 * i)); } return v; }
+fn stat_u64(off: i64) -> u64 { var v: u64 = 0; for i in 8 { v = v | ((stat_buf[off + i] as u64) << (8 * i)); } return v; }
 fn stat_mode() -> u32 { return stat_u32(if fs_x86() { 24 } else { 16 }); }
 fn stat_uid() -> u32 { return stat_u32(if fs_x86() { 28 } else { 24 }); }
-fn stat_dev() -> u64 { var v: u64 = 0; for i in 8 { v = v | ((stat_buf[i] as u64) << (8 * i)); } return v; }
+// `st_dev` and `st_ino` lead the structure on both machines.
+fn stat_dev() -> u64 { return stat_u64(0); }
+fn stat_ino() -> u64 { return stat_u64(8); }
+
+fn statx_u32(off: i64) -> u32 { var v: u32 = 0; for i in 4 { v = v | ((statx_buf[off + i] as u32) << (8 * i)); } return v; }
+fn statx_u64(off: i64) -> u64 { var v: u64 = 0; for i in 8 { v = v | ((statx_buf[off + i] as u64) << (8 * i)); } return v; }
+
+// The mount open descriptor `fd` is on, and in `root` whether it is the root of a mount. From `statx` (STATX_MNT_ID
+// and STATX_ATTR_MOUNT_ROOT, Linux 5.8), else from the `mnt_id` line of /proc/self/fdinfo (Linux 3.15; `root` is then
+// unknown, false, but a mount root still has another mount id than its parent), else the device only, which does not
+// tell a bind mount of the same file system apart. UNKNOWN when none can be read.
+fn mount_of(fd: i64, root: bool&) -> u64 {
+    root = false;
+    name_buf[0] = 0;
+    let nr: i64 = if fs_x86() { 332 } else { 291 };
+    // AT_EMPTY_PATH; STATX_TYPE | STATX_MNT_ID. struct statx: stx_mask at 0, stx_attributes at 8,
+    // stx_attributes_mask at 56, stx_mnt_id at 144.
+    if fs_statx(nr, fd, name_buf[0], 4096, 1 | 4096, statx_buf) == 0 {
+        // STATX_ATTR_MOUNT_ROOT.
+        root = statx_u64(56) & 8192 != 0 && statx_u64(8) & 8192 != 0;
+        if statx_u32(0) & 4096 != 0 { return MOUNT_ID | statx_u64(144); }
+    }
+    cstr_number("/proc/self/fdinfo/", fd);
+    let f = fs_open(name_buf[0], 524288, 0);
+    if f >= 0 {
+        let n = read_buf(f, fdinfo_buf[0], 1023);
+        close(f);
+        // A line "mnt_id:\t<digits>".
+        var k: i64 = 0;
+        while n > 0 && k + 7 < n {
+            let line = k == 0 || fdinfo_buf[k - 1] == '\n';
+            if line && fdinfo_buf[k] == 'm' && fdinfo_buf[k + 1] == 'n' && fdinfo_buf[k + 2] == 't' && fdinfo_buf[k + 3] == '_'
+               && fdinfo_buf[k + 4] == 'i' && fdinfo_buf[k + 5] == 'd' && fdinfo_buf[k + 6] == ':' {
+                var j = k + 7;
+                while j < n && (fdinfo_buf[j] == '\t' || fdinfo_buf[j] == ' ') { j += 1; }
+                var v: u64 = 0;
+                var digits = false;
+                while j < n && fdinfo_buf[j] >= '0' && fdinfo_buf[j] <= '9' {
+                    v = v * 10 + (fdinfo_buf[j] - '0');
+                    digits = true;
+                    j += 1;
+                }
+                if digits { return MOUNT_ID | v; }
+            }
+            k += 1;
+        }
+    }
+    if stat_fd(fd) != 0 { return UNKNOWN; }
+    return MOUNT_DEV | stat_dev();
+}
 
 // The kind code of a `st_mode`: 1 file, 2 folder, 3 link, 4 anything else.
 fn kind_of(mode: u32) -> i64 {
@@ -1252,48 +1335,82 @@ fn fs_kind(path: const u8[:]) -> i64 {
 }
 
 // Creates one folder at `path` with mode exactly 0700: 0, the system's code (positive) when something was already
-// there, or the failure. `mkdir` runs under a umask of 077 for that one call (restored at once), so the folder is 0700
-// from its first moment, whatever the program's umask; a umask that removed the owner's own bits would otherwise make
-// a folder its owner cannot open. Another thread creating a file during that call gets a umask of 077 too, which only
-// makes its file more private. The folder is then opened without following a link, checked to be a folder of the
-// effective user's, and given 0700 through that descriptor.
+// there, or the failure. `mkdir(path, 0700)` can only be narrowed by the umask, never widened, and the umask is never
+// changed. The folder is then opened with O_PATH | O_NOFOLLOW (which needs no permission on it, so a umask that took
+// the owner's own bits does not stop it), checked to be a folder of the effective user's, and, when its mode is not
+// exactly 0700, given 0700 through that descriptor's own entry in /proc/self/fd, which names the folder just checked
+// and never a path that could have changed. Without /proc that last step fails and the folder stays with its narrower
+// mode.
 fn fs_private_dir(path: const u8[:]) -> i64 {
     if !cstr(path) { return failure(36); }
-    let old = umask(63);
-    let made = mkdir(name_buf[0], 448);
-    let e = errno();
-    umask(old);
-    if made < 0 {
+    if mkdir(name_buf[0], 448) < 0 {
+        let e = errno();
         if e == 17 { return 17; }
         return failure(e);
     }
-    let fd = fs_open(name_buf[0], o_directory() | o_nofollow() | o_common(), 0);
+    // O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC.
+    let fd = fs_open(name_buf[0], 2097152 | o_directory() | o_nofollow() | 524288, 0);
     if fd < 0 { return failure(errno()); }
     var r = stat_fd(fd);
     if r == 0 && (kind_of(stat_mode()) != 2 || stat_uid() != geteuid()) { r = failure(1); }
-    if r == 0 && fchmod(fd, 448) < 0 { r = failure(errno()); }
+    if r == 0 && stat_mode() & 4095 != 448 {
+        cstr_number("/proc/self/fd/", fd);
+        if chmod(name_buf[0], 448) < 0 { r = failure(errno()); }
+    }
     close(fd);
     return r;
 }
 
-// Opens or creates the lock file at `path` (O_NOFOLLOW, mode 0600 when new) and takes `flock(LOCK_EX | LOCK_NB)`: the
-// descriptor, -1 when another open file holds the lock, or the failure. Not a regular file: EINVAL.
+// Opens or creates the lock file at `path` (O_NOFOLLOW, O_NOCTTY, mode 0600 when new), checks that it is a regular
+// file of the effective user's, takes `flock(LOCK_EX | LOCK_NB)`, and checks that the path, not following a link,
+// still names that file (device and inode); if not, it closes it and tries again, eight times at most. The descriptor,
+// -1 when another open file holds the lock, NOT_SAME when the path kept changing, or the failure: EINVAL for something
+// that is not a regular file, EACCES for another user's file.
 fn fs_lock(path: const u8[:]) -> i64 {
-    if !cstr(path) { return failure(36); }
-    // O_RDWR | O_CREAT.
-    let fd = fs_open(name_buf[0], 2 | 64 | o_nofollow() | o_common(), 384);
-    if fd < 0 { return failure(errno()); }
-    var r = stat_fd(fd);
-    if r == 0 && kind_of(stat_mode()) != 1 { r = failure(22); }
-    if r == 0 && flock(fd, 6) < 0 {
-        let e = errno();
-        r = if e == 11 { -1 } else { failure(e) };
-    }
-    if r < 0 {
+    for tries in 8 {
+        if !cstr(path) { return failure(36); }
+        // O_RDWR | O_CREAT | O_NOCTTY.
+        let fd = fs_open(name_buf[0], 2 | 64 | 256 | o_nofollow() | o_common(), 384);
+        if fd < 0 { return failure(errno()); }
+        var r = stat_fd(fd);
+        if r == 0 && kind_of(stat_mode()) != 1 { r = failure(22); }
+        if r == 0 && stat_uid() != geteuid() { r = failure(13); }
+        if r == 0 && flock(fd, 6) < 0 {
+            let e = errno();
+            r = if e == 11 { -1 } else { failure(e) };
+        }
+        if r < 0 {
+            close(fd);
+            return r;
+        }
+        let dev = stat_dev();
+        let ino = stat_ino();
+        cstr(path);
+        if stat_name(AT_FDCWD, 256) == 0 && stat_dev() == dev && stat_ino() == ino { return fd; }
         close(fd);
+    }
+    return aukio::detail_FS_NOT_SAME;
+}
+
+// Removes `path` if, not following a link, it names the file locked as `h` (device and inode): 0, GONE when it names
+// nothing or something else (left in place), or the failure. `h` stays open: the caller releases it after.
+fn fs_lock_remove(h: i64, path: const u8[:]) -> i64 {
+    var r = stat_fd(h);
+    if r != 0 { return r; }
+    let dev = stat_dev();
+    let ino = stat_ino();
+    if !cstr(path) { return failure(36); }
+    r = stat_name(AT_FDCWD, 256);
+    if r != 0 {
+        let e = -1000 - r;
+        if e == 2 || e == 20 { return aukio::detail_FS_GONE; }
         return r;
     }
-    return fd;
+    if stat_dev() != dev || stat_ino() != ino { return aukio::detail_FS_GONE; }
+    if unlinkat(AT_FDCWD as i32, name_buf[0], 0) == 0 { return 0; }
+    let e = errno();
+    if e == 2 { return aukio::detail_FS_GONE; }
+    return failure(e);
 }
 
 // Closes a descriptor of the file-system calls.
@@ -1322,7 +1439,8 @@ fn fs_root(path: const u8[:], parent: i64&, name: u8[>..]&) -> i64 {
 }
 
 // Opens entry `name` of folder `dir` as a folder, never following a link: the new descriptor, NOT_FOLDER (a link, a
-// file or anything else), GONE, OTHER_DEVICE (a folder on another device than `device`), or the failure.
+// file or anything else), GONE, OTHER_DEVICE (the root of a mount, or a folder on another mount than `device`), or the
+// failure.
 fn fs_enter(dir: i64, name: const u8[:], device: u64) -> i64 {
     if !cstr(name) { return failure(36); }
     let fd = fs_openat(dir as i32, name_buf[0], o_directory() | o_nofollow() | o_common(), 0);
@@ -1332,17 +1450,19 @@ fn fs_enter(dir: i64, name: const u8[:], device: u64) -> i64 {
         if e == 2 { return aukio::detail_FS_GONE; }
         return failure(e);
     }
-    if device != aukio::detail_FS_ANY_DEVICE && (stat_fd(fd) != 0 || stat_dev() != device) {
+    var root = false;
+    let m = mount_of(fd, root);
+    if root || m == UNKNOWN || m != device {
         close(fd);
         return aukio::detail_FS_OTHER_DEVICE;
     }
     return fd;
 }
 
-// The device of an open folder.
+// The mount of an open folder (see `mount_of`).
 fn fs_device(h: i64) -> u64 {
-    if stat_fd(h) != 0 { return 0; }
-    return stat_dev();
+    var root = false;
+    return mount_of(h, root);
 }
 
 // Removes entry `name` of folder `dir`, which is not a folder (a link is removed itself): 0, GONE, IS_FOLDER (a folder
@@ -1368,41 +1488,41 @@ fn fs_rmdir(parent: i64, name: const u8[:], h: i64) -> i64 {
     return failure(e);
 }
 
-// Appends the names in folder `dir` (not `.` and `..`) to `names`, with their start and end in `bounds`: 0 or the
-// failure. Reads from the start, with getdents64.
-fn fs_list(dir: i64, names: u8[>..]&, bounds: i64[>..]&) -> i64 {
+// Appends the names (not `.` and `..`) of one bounded read of folder `dir`'s listing to `names`, with their start and
+// end in `bounds`: 1 when it read something, 0 at the end of the listing, or the failure. One `getdents64` of at most
+// DENTS bytes, continuing where the descriptor's last read stopped, or from the start when `restart`.
+fn fs_list(dir: i64, restart: bool, names: u8[>..]&, bounds: i64[>..]&) -> i64 {
     if dents == 0 {
         dents = malloc(DENTS as u64);
         aukio::detail_require(dents != 0, "aukio: out of memory listing a folder");
     }
-    if lseek(dir as i32, 0, 0) < 0 { return failure(errno()); }
+    if restart && lseek(dir as i32, 0, 0) < 0 { return failure(errno()); }
     let nr: i64 = if fs_x86() { 217 } else { 61 };
     var rec: u8[512] = [0; 512];
-    loop {
-        let n = syscall3(nr, dir, dents as i64, DENTS);
-        if n < 0 { return failure(errno()); }
-        if n == 0 { return 0; }
-        var off: i64 = 0;
-        while off < n {
-            // struct linux_dirent64: d_ino, d_off, d_reclen (u16 at 16), d_type, d_name (at 19, NUL-terminated).
-            peek_bytes(rec[0], dents + (off as u64), 19);
-            let lo: i64 = rec[16];
-            let hi: i64 = rec[17];
-            let reclen = lo | (hi << 8);
-            if reclen < 20 || reclen > 512 { return failure(5); }
-            peek_bytes(rec[0], dents + (off as u64), reclen as u64);
-            var e = 19;
-            while e < reclen && rec[e] != 0 { e += 1; }
-            let nm = rec[19..e];
-            let dot = (nm.len == 1 && nm[0] == '.') || (nm.len == 2 && nm[0] == '.' && nm[1] == '.');
-            if !dot && nm.len > 0 {
-                bounds.push(names.len);
-                names.append(nm);
-                bounds.push(names.len);
-            }
-            off += reclen;
+    let n = syscall3(nr, dir, dents as i64, DENTS);
+    if n < 0 { return failure(errno()); }
+    if n == 0 { return 0; }
+    var off: i64 = 0;
+    while off < n {
+        // struct linux_dirent64: d_ino, d_off, d_reclen (u16 at 16), d_type, d_name (at 19, NUL-terminated).
+        peek_bytes(rec[0], dents + (off as u64), 19);
+        let lo: i64 = rec[16];
+        let hi: i64 = rec[17];
+        let reclen = lo | (hi << 8);
+        if reclen < 20 || reclen > 512 || off + reclen > n { return failure(5); }
+        peek_bytes(rec[0], dents + (off as u64), reclen as u64);
+        var e = 19;
+        while e < reclen && rec[e] != 0 { e += 1; }
+        let nm = rec[19..e];
+        let dot = (nm.len == 1 && nm[0] == '.') || (nm.len == 2 && nm[0] == '.' && nm[1] == '.');
+        if !dot && nm.len > 0 {
+            bounds.push(names.len);
+            names.append(nm);
+            bounds.push(names.len);
         }
+        off += reclen;
     }
+    return 1;
 }
 
 // A name as UTF-8 text, appended to `out`: names are bytes here already.

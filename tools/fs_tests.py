@@ -3,10 +3,14 @@
 Every scenario builds a tree beside a "victim" folder that must come through untouched: links to it (and to its files,
 the parent, the root, nothing) planted at every depth, the tree's root itself a link, folders swapped for links by a
 second thread while the removal runs, a read-only folder, an unreadable folder, a sticky shared folder holding another
-user's file (where `sudo` works), a mount point (Linux with `sudo`), very deep and very wide trees, odd names (spaces,
-non-ASCII; reserved names, trailing dots and spaces and long paths on Windows), and limits hit midway. The locks: two
-in one process, a holder in another process, a holder killed with SIGKILL (TerminateProcess on Windows), and a child
-spawned by the holder that must not keep the lock. Called by `tools/run_tests.py integration`.
+user's file (where `sudo` works), mount points (a tmpfs and bind mounts on Linux, with `sudo` or in a user namespace;
+devfs on macOS with `sudo`), very deep and very wide trees, odd names (spaces, non-ASCII; reserved names, trailing dots
+and spaces and long paths on Windows), limits hit midway, and the cost of a small call on a 200,000-entry folder. The
+locks: two in one process, a holder in another process, a holder killed with SIGKILL (TerminateProcess on Windows), a
+child spawned by the holder that must not keep the lock, stale copies of released locks (with a lock and a pipe reusing
+the descriptor), another user's lock file, a device at the lock path, a lock file replaced while held, and a starter
+racing two sweepers through thousands of rounds of the stale-folder recipe. Called by `tools/run_tests.py
+integration`.
 """
 
 import hashlib
@@ -194,19 +198,19 @@ def run(tool, base):
     finally:
         if old is not None:
             os.umask(old)
-    assert line == "private: true false", line
+    assert line == "private: true false Err.Ok", line
     if not WINDOWS:
         assert stat.S_IMODE(os.stat(private).st_mode) == 0o700, oct(os.stat(private).st_mode)
     else:
         acl = subprocess.run(["icacls", str(private)], capture_output=True, text=True).stdout
         entries = [l for l in acl.splitlines()[:-2] if ":" in l and "(" in l]
         assert len(entries) == 1 and "(I)" not in acl, f"the folder's access list is not owner-only:\n{acl}"
-    assert tool("private", private) == "private: false true"
+    assert tool("private", private).startswith("private: false true "), "a second create_private_dir succeeded"
     link(base / "made through a link", base / "private link", True)
-    assert tool("private", base / "private link") == "private: false true"
+    assert tool("private", base / "private link").startswith("private: false true ")
     assert not os.path.lexists(long(base / "made through a link")), "create_private_dir created through a link"
     (base / "a file").write_text("x")
-    assert tool("private", base / "a file") == "private: false true"
+    assert tool("private", base / "a file").startswith("private: false true ")
     print("ok fs: create_private_dir")
 
     # Removal: links planted at every depth, a root that is itself a link, odd names.
@@ -318,10 +322,55 @@ def run(tool, base):
     assert (end, gone) == ("TreeEnd.Done", 30001), (end, gone)
     print(f"ok fs: limits, a {deep_levels}-level tree and 30000 entries in one folder ({took * 1000:.0f} ms with the "
           f"process start)")
+    bounded(tool, base)
 
     if not WINDOWS:
         posix_permissions(tool, base, victim, intact)
+    if sys.platform.startswith("linux"):
+        bind_mounts(tool, base, victim, intact)
     locks(tool, base, victim, intact)
+    race(tool, base)
+
+
+def timed(tool, *args):
+    """Runs the tool once: its output, wall time and peak resident memory in bytes (None where it cannot be read)."""
+    started = time.perf_counter()
+    if WINDOWS:
+        out = tool(*args)
+        return out, time.perf_counter() - started, None
+    process = tool.popen(*args)
+    _, status, usage = os.wait4(process.pid, 0)
+    took = time.perf_counter() - started
+    out = process.stdout.read().strip()
+    process.stdout.close()
+    process.stderr.close()
+    process.returncode = os.waitstatus_to_exitcode(status)
+    assert process.returncode == 0, f"fs {args} exited {process.returncode}"
+    peak = usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
+    return out, took, peak
+
+
+def bounded(tool, base):
+    """A call with a small entry limit on a huge folder costs what its limit allows, not what the folder holds."""
+    count = 50000 if WINDOWS else 200000
+    huge = fresh(base, "huge")
+    huge.mkdir()
+    for k in range(count):
+        open(long(huge / f"entry {k:06d}"), "w").close()
+    _, idle, idle_peak = timed(tool, "kind", huge)
+    one, t1, peak1 = timed(tool, "remove-repeat", huge, 5, 1)
+    many, t201, peak201 = timed(tool, "remove-repeat", huge, 5, 201)
+    assert one == "remove-repeat: TreeEnd.EntryLimit 4" and many == "remove-repeat: TreeEnd.EntryLimit 804", (one, many)
+    per_call = (t201 - t1) / 200
+    assert per_call < 0.005, f"a call with max_entries 5 on {count} entries took {per_call * 1000:.1f} ms"
+    grew = None
+    if peak201 is not None:
+        grew = max(peak1, peak201) - idle_peak
+        assert grew < 4 * 1024 * 1024, f"a call with max_entries 5 on {count} entries grew the peak by {grew} bytes"
+    line = tool("until-done", huge, 20000)
+    assert line.startswith("until-done: TreeEnd.Done "), line
+    memory = "not measured" if grew is None else f"peak {grew / 1024:.0f} KiB over an idle run"
+    print(f"ok fs: max_entries 5 on {count} entries in one folder: {per_call * 1000:.2f} ms a call, {memory}")
 
 
 def posix_permissions(tool, base, victim, intact):
@@ -380,6 +429,58 @@ def posix_permissions(tool, base, victim, intact):
             subprocess.run(["sudo", "-n", "umount", str(tree / "mnt")], check=True)
         fresh(base, "mounted")
         print("ok fs: a mount point inside the tree is not entered")
+    elif sys.platform == "darwin":
+        tree = fresh(base, "mounted")
+        (tree / "mnt").mkdir(parents=True)
+        (tree / "plain").write_text("x")
+        if subprocess.run(["sudo", "-n", "mount", "-t", "devfs", "devfs", str(tree / "mnt")],
+                          capture_output=True).returncode != 0:
+            print("ok fs: mount-point check skipped (devfs could not be mounted)")
+            return
+        try:
+            end, gone, failed, err, where = removed(tool("remove", tree, 1000, 64))
+            assert (end, err, where) == ("TreeEnd.Failed", "Err.Unsupported", "mnt"), (end, failed, err, where)
+            assert os.path.exists(tree / "mnt" / "null") and not (tree / "plain").exists()
+        finally:
+            subprocess.run(["sudo", "-n", "umount", str(tree / "mnt")], check=True)
+        fresh(base, "mounted")
+        print("ok fs: a mount point inside the tree is not entered")
+
+
+def bind_mounts(tool, base, victim, intact):
+    """A bind mount of the victim inside the tree, and as the tree's root: never entered, the victim kept. With sudo, or
+    else in a user and mount namespace (`unshare -rm`); skipped, saying so, where neither works."""
+    def mounted(source, target, *args):
+        if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+            subprocess.run(["sudo", "-n", "mount", "--bind", str(source), str(target)], check=True)
+            try:
+                return tool(*args)
+            finally:
+                subprocess.run(["sudo", "-n", "umount", str(target)], check=True)
+        script = 'mount --bind "$1" "$2" && shift 2 && exec "$@"'
+        done = subprocess.run(["unshare", "-rm", "sh", "-c", script, "sh", str(source), str(target), *tool.command,
+                               *[str(a) for a in args]], capture_output=True, text=True, encoding="utf-8")
+        if done.returncode != 0 and "remove:" not in done.stdout:
+            return None
+        return done.stdout.strip()
+
+    tree = fresh(base, "bound")
+    (tree / "sub").mkdir(parents=True)
+    (tree / "plain").write_text("x")
+    line = mounted(victim, tree / "sub", "remove", tree, 1000, 64)
+    if line is None:
+        print("ok fs: bind-mount checks skipped (no sudo and no user namespaces)")
+        return
+    end, gone, failed, err, where = removed(line)
+    assert (end, failed, err, where) == ("TreeEnd.Failed", 1, "Err.Unsupported", "sub"), line
+    assert not (tree / "plain").exists()
+    intact("a bind mount of the victim inside the tree")
+    line = mounted(victim, tree / "sub", "remove", tree / "sub", 1000, 64)
+    end, gone, failed, err, where = removed(line)
+    assert (end, failed, err, where) == ("TreeEnd.Failed", 1, "Err.Unsupported", "sub"), line
+    intact("a bind mount of the victim as the tree's root")
+    fresh(base, "bound")
+    print("ok fs: a bind mount inside the tree, or as its root, is not entered")
 
 
 def locks(tool, base, victim, intact):
@@ -427,6 +528,64 @@ def locks(tool, base, victim, intact):
     assert line not in ("trylock: Err.Ok", "trylock: Err.Again"), f"a folder was locked: {line}"
     intact("locks")
     print("ok fs: locks in one process, across processes, after SIGKILL, with a spawned child, never through a link")
+
+    # Stale copies of a released lock: ignored, even when the descriptor number now belongs to another lock or a pipe.
+    a, b, c = base / "a.lock", base / "b.lock", base / "c.lock"
+    lines = tool("stale-unlock", a, b).splitlines()
+    head = lines[0].split()
+    assert head[1:3] == ["Err.Ok", "Err.Ok"] and head[4] == "Err.Again" and lines[1] == "after: Err.Ok", lines
+    if not WINDOWS:
+        assert head[3] == "true", f"the second lock did not reuse the descriptor number, so nothing was tested: {lines}"
+    if len(tool.command) == 1:
+        assert tool("stale-pipe", c, tool.command[0]) == "stale-pipe: Err.Ok Err.Ok Err.Ok 'hello'"
+    # Removing a lock file through its lock; a replaced lock file stays.
+    assert tool("locked-remove", base / "d.lock") == \
+        "locked-remove: Err.Ok Err.Ok Err.Invalid PathKind.Missing Err.Ok"
+    held = base / "e.lock"
+    holder = tool.popen("hold-remove", held, 3000)
+    assert holder.stdout.readline().strip() == "hold-remove: Err.Ok"
+    os.replace(long(held), long(base / "e.lock.old"))
+    Path(long(held)).write_text("someone else's")
+    out, err = holder.communicate(timeout=60)
+    assert out.strip() == "removed: Err.NotFound", (out, err)
+    assert Path(long(held)).read_text() == "someone else's", "remove_locked_file removed a file it did not lock"
+    print("ok fs: stale lock copies are ignored; remove_locked_file removes only the file it locked")
+    if not WINDOWS:
+        assert tool("trylock", "/dev/null") == "trylock: Err.Invalid"
+        if os.geteuid() != 0 and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+            theirs = base / "theirs.lock"
+            subprocess.run(["sudo", "-n", "sh", "-c", f"echo x > '{theirs}'; chmod 666 '{theirs}'"], check=True)
+            try:
+                assert tool("trylock", theirs) == "trylock: Err.PermissionDenied"
+            finally:
+                subprocess.run(["sudo", "-n", "rm", "-f", str(theirs)], check=True)
+            print("ok fs: another user's lock file and a device are refused")
+        else:
+            print("ok fs: a device is refused (another user's lock file skipped: no sudo)")
+
+
+def race(tool, base):
+    """The stale-folder recipe under fire: a starter takes locks and makes folders, four alive at a time, checking
+    every round that each live folder and its lock file are there, and abandons the oldest; two sweepers lock whatever
+    lock file they see and remove the folder and then the lock file through the lock. No live folder may ever be
+    removed, and nothing may be left once everyone is done."""
+    rounds = 800 if WINDOWS else 1500 if sys.platform == "darwin" else 3000
+    folder = fresh(base, "race")
+    folder.mkdir()
+    sweepers = [tool.popen("race-sweeper", folder, rounds) for _ in range(2)]
+    try:
+        starter = tool("race-starter", folder, rounds, timeout=1200)
+    finally:
+        (folder / "stop").write_text("")
+        results = [s.communicate(timeout=1200)[0].strip() for s in sweepers]
+    assert starter.endswith(" 0 violations") and "VIOLATION" not in starter, starter
+    for line in results:
+        assert line.startswith("race-sweeper: ") and line.endswith(" 0 ended otherwise"), results
+    left = sorted(os.listdir(long(folder)))
+    assert left == ["stop"], f"the race left {left[:10]}"
+    swept = sum(int(line.split(", ")[1].split()[0]) for line in results)
+    assert swept > 0, f"the sweepers removed nothing, so nothing was tested: {results}"
+    print(f"ok fs: lock race, {starter.split(': ')[1]}; sweepers: {'; '.join(r.split(': ')[1] for r in results)}")
 
 
 def filesystem(root, goose, env, native, artifacts):

@@ -1048,8 +1048,8 @@ fn reap_orphans() {}
 
 // ---- file system (3.18) ----
 //
-// The primitives under `aukio::path_kind`, `aukio::create_private_dir`, `aukio::remove_tree` and `aukio::try_lock_file`.
-// Below a removal's root every entry is opened relative to its folder's handle with `NtCreateFile` (`RootDirectory`
+// The primitives under `aukio::path_kind`, `aukio::create_private_dir`, `aukio::remove_tree`, `aukio::try_lock_file`
+// and `aukio::remove_locked_file`. Below a removal's root every entry is opened relative to its folder's handle with `NtCreateFile` (`RootDirectory`
 // set, `FILE_OPEN_REPARSE_POINT`), so no path is parsed again and no reparse point (symbolic link, junction, mount
 // point) is ever followed; what to do with an entry is decided from that handle, and it is deleted through the handle
 // (`FileDispositionInfoEx` with POSIX semantics, `FileDispositionInfo` where that is missing). Paths given by the
@@ -1064,9 +1064,12 @@ let ACCESS_ENTRY: u32 = 65536 | 128 | 1048576;
 let ACCESS_LIST:  u32 = 1;
 // FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT.
 let OPEN_ENTRY: u32 = 2097152 | 32 | 16384;
-// The directory-listing buffer, made once.
+// The directory-listing buffer, made once: one read returns at most this many bytes of records.
 var listing: u64 = 0;
-let LISTING: i64 = 65536;
+let LISTING: i64 = 4096;
+
+// Whether the file-system calls can run here: always on Windows.
+fn fs_ready() -> bool { return true; }
 
 // `text` (UTF-8) as UTF-16 code units, little-endian bytes, appended to `out`.
 fn utf16_bytes(text: const u8[:], out: u8[>..]&) {
@@ -1255,44 +1258,103 @@ fn fs_private_dir(path: const u8[:]) -> i64 {
     return r;
 }
 
-// Opens or creates the lock file (a new one owner-only; a reparse point is opened as itself and refused) and locks one
-// byte far past its end with LockFileEx, so its content stays readable: the handle, -1 when another handle holds the
-// lock, or the failure. The handle is not inheritable.
-fn fs_lock(path: const u8[:]) -> i64 {
-    var sd: u64 = 0;
-    let sa = private_attrs(false, sd);
-    if sa == 0 { return failure(GetLastError() as i32); }
+// The volume serial number and 128-bit file id of open handle `h` (FileIdInfo, Windows 8) into `id`: false when they
+// cannot be read.
+fn file_id(h: u64, id: u8[24]&) -> bool {
+    let b = heap_alloc(24);
+    let ok = GetFileInformationByHandleEx(h, 18, b, 24) != 0;
+    if ok { peek(id[0], b, 24); }
+    heap_free(b);
+    return ok;
+}
+
+// The volume and file id of what `path` names, not following a reparse point there, into `id`: 0, GONE when nothing is
+// there, or the failure.
+fn path_id(path: const u8[:], id: u8[24]&) -> i64 {
     let w = long_path(path);
-    if w == 0 {
-        heap_free(sa);
-        LocalFree(sd);
-        return failure(GetLastError() as i32);
-    }
-    // GENERIC_READ | GENERIC_WRITE, share all, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT | FILE_ATTRIBUTE_NORMAL.
-    let h = CreateFileW(w, 3221225472, 7, sa, 4, 2097152 | 128, 0);
+    if w == 0 { return failure(GetLastError() as i32); }
+    // FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS.
+    let h = CreateFileW(w, 128, 7, 0, 3, 2097152 | 33554432, 0);
     let e = GetLastError();
     heap_free(w);
-    heap_free(sa);
-    LocalFree(sd);
-    if h == 18446744073709551615 { return failure(e as i32); }
-    let a = handle_attrs(h);
-    if a == 4294967295 || a & (FILE_ATTRIBUTE_REPARSE | FILE_ATTRIBUTE_DIRECTORY) != 0 {
-        CloseHandle(h);
-        return failure(87);
+    if h == 18446744073709551615 {
+        if e == 2 || e == 3 { return aukio::detail_FS_GONE; }
+        return failure(e as i32);
     }
-    let ov = heap_alloc(32);
-    put32(ov, 8, 4294967294);
-    put32(ov, 12, 2147483647);
-    // LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, one byte.
-    let locked = LockFileEx(h, 3, 0, 1, 0, ov) != 0;
-    let le = GetLastError();
-    heap_free(ov);
-    if !locked {
+    let ok = file_id(h, id);
+    let e2 = GetLastError();
+    CloseHandle(h);
+    if !ok { return failure(e2 as i32); }
+    return 0;
+}
+
+fn same_id(a: u8[24]&, b: u8[24]&) -> bool {
+    for k in 24 { if a[k] != b[k] { return false; } }
+    return true;
+}
+
+// Opens or creates the lock file (a new one owner-only; a reparse point is opened as itself and refused), locks one
+// byte far past its end with LockFileEx, so its content stays readable, and checks that the path, not following a
+// reparse point, still names that file (volume and file id); if not, it closes it and tries again, eight times at
+// most. The handle, -1 when another handle holds the lock, NOT_SAME when the path kept changing, or the failure. The
+// handle is not inheritable, and has DELETE access so that `fs_lock_remove` can delete the file through it. The file's
+// owner is not checked: on Windows an elevated administrator's files belong to the Administrators group, so the check
+// would refuse the caller's own lock files; keep lock files in a folder only the caller can write.
+fn fs_lock(path: const u8[:]) -> i64 {
+    var mine:  u8[24] = [0; 24];
+    var there: u8[24] = [0; 24];
+    for tries in 8 {
+        var sd: u64 = 0;
+        let sa = private_attrs(false, sd);
+        if sa == 0 { return failure(GetLastError() as i32); }
+        let w = long_path(path);
+        if w == 0 {
+            heap_free(sa);
+            LocalFree(sd);
+            return failure(GetLastError() as i32);
+        }
+        // GENERIC_READ | GENERIC_WRITE | DELETE, share all, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT |
+        // FILE_ATTRIBUTE_NORMAL.
+        let h = CreateFileW(w, 3221225472 | 65536, 7, sa, 4, 2097152 | 128, 0);
+        let e = GetLastError();
+        heap_free(w);
+        heap_free(sa);
+        LocalFree(sd);
+        if h == 18446744073709551615 { return failure(e as i32); }
+        let a = handle_attrs(h);
+        if a == 4294967295 || a & (FILE_ATTRIBUTE_REPARSE | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+            CloseHandle(h);
+            return failure(87);
+        }
+        let ov = heap_alloc(32);
+        put32(ov, 8, 4294967294);
+        put32(ov, 12, 2147483647);
+        // LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, one byte.
+        let locked = LockFileEx(h, 3, 0, 1, 0, ov) != 0;
+        let le = GetLastError();
+        heap_free(ov);
+        if !locked {
+            CloseHandle(h);
+            if le == 33 || le == 997 { return -1; }
+            return failure(le as i32);
+        }
+        if file_id(h, mine) && path_id(path, there) == 0 && same_id(mine, there) { return h as i64; }
         CloseHandle(h);
-        if le == 33 || le == 997 { return -1; }
-        return failure(le as i32);
     }
-    return h as i64;
+    return aukio::detail_FS_NOT_SAME;
+}
+
+// Deletes the lock file locked as `h` through that handle (POSIX semantics where the file system has them) if `path`,
+// not following a reparse point, still names it: 0, GONE when the path names nothing or something else (left in
+// place), or the failure. `h` stays open: the caller releases it after.
+fn fs_lock_remove(h: i64, path: const u8[:]) -> i64 {
+    var mine:  u8[24] = [0; 24];
+    var there: u8[24] = [0; 24];
+    if !file_id(h as u64, mine) { return failure(GetLastError() as i32); }
+    let r = path_id(path, there);
+    if r != 0 { return r; }
+    if !same_id(mine, there) { return aukio::detail_FS_GONE; }
+    return delete_handle(h as u64);
 }
 
 // Closes a handle of the file-system calls.
@@ -1425,38 +1487,39 @@ fn fs_rmdir(parent: i64, name: const u8[:], h: i64) -> i64 {
     return r;
 }
 
-// Appends the names in folder `dir` (UTF-16 bytes, not `.` and `..`) with their bounds: 0 or the failure. Reads from
-// the start (FileFullDirectoryRestartInfo, then FileFullDirectoryInfo).
-fn fs_list(dir: i64, names: u8[>..]&, bounds: i64[>..]&) -> i64 {
+// Appends the names (UTF-16 bytes, not `.` and `..`) of one bounded read of folder `dir`'s listing with their bounds: 1
+// when it read something, 0 at the end, or the failure. One GetFileInformationByHandleEx of at most LISTING bytes:
+// FileFullDirectoryInfo continues where the handle's last read stopped, FileFullDirectoryRestartInfo starts again,
+// which is also what a handle's first read does.
+fn fs_list(dir: i64, restart: bool, names: u8[>..]&, bounds: i64[>..]&) -> i64 {
     if listing == 0 { listing = heap_alloc(LISTING); }
-    var class: u32     = 15;
-    var rec:   u8[600] = [0; 600];
-    loop {
-        if GetFileInformationByHandleEx(dir as u64, class, listing, LISTING as u32) == 0 {
-            let e = GetLastError();
-            if e == 18 { return 0; }
-            return failure(e as i32);
-        }
-        class = 14;
-        var off: u64 = 0;
-        loop {
-            // FILE_FULL_DIR_INFO: NextEntryOffset at 0, FileNameLength at 60, FileName at 68.
-            let next = get32(listing, off as i64);
-            let n = get32(listing, off as i64 + 60) as i64;
-            if n > 0 && n <= 600 {
-                peek(rec[0], listing + off + 68, n as u64);
-                let nm = rec[..n];
-                let dot = (n == 2 && nm[0] == '.' && nm[1] == 0) || (n == 4 && nm[0] == '.' && nm[1] == 0 && nm[2] == '.' && nm[3] == 0);
-                if !dot {
-                    bounds.push(names.len);
-                    names.append(nm);
-                    bounds.push(names.len);
-                }
-            }
-            if next == 0 { break; }
-            off += next;
-        }
+    let class: u32 = if restart { 15 } else { 14 };
+    var rec: u8[600] = [0; 600];
+    if GetFileInformationByHandleEx(dir as u64, class, listing, LISTING as u32) == 0 {
+        let e = GetLastError();
+        if e == 18 { return 0; }
+        return failure(e as i32);
     }
+    var off: u64 = 0;
+    loop {
+        // FILE_FULL_DIR_INFO: NextEntryOffset at 0, FileNameLength at 60, FileName at 68.
+        let next = get32(listing, off as i64);
+        let n = get32(listing, off as i64 + 60) as i64;
+        if n > 0 && n <= 600 && (off as i64) + 68 + n <= LISTING {
+            peek(rec[0], listing + off + 68, n as u64);
+            let nm = rec[..n];
+            let dot = (n == 2 && nm[0] == '.' && nm[1] == 0) || (n == 4 && nm[0] == '.' && nm[1] == 0 && nm[2] == '.' && nm[3] == 0);
+            if !dot {
+                bounds.push(names.len);
+                names.append(nm);
+                bounds.push(names.len);
+            }
+        }
+        if next == 0 { break; }
+        off += next;
+        if off as i64 >= LISTING { return failure(13); }
+    }
+    return 1;
 }
 
 // A name (UTF-16 bytes) as UTF-8 text, appended to `out`.
