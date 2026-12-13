@@ -403,8 +403,10 @@ def progress(tool, base):
     print("ok fs: every call that stops at the entry limit makes progress (limits 1 to 3, 305 and 61 entries)")
 
     # Entries that can never be removed fill the limit: the loop "call again while EntryLimit" must still end, with the
-    # terminal reason. A 10-deep chain with a file at each level, removed with max_depth 3: the files of the root and
-    # the first three levels go, the fourth level is left; every limit from 1 to 12 ends in DepthLimit.
+    # terminal reason. A 10-deep chain with a file at each level, removed with max_depth 3: every limit from 1 to 12
+    # ends in DepthLimit. Whether the loop removed the four reachable files depends on the listing order (a limit
+    # filled by the folder left at the depth limit ends it, stopped); then, as the guide says, one call with a larger
+    # limit removes them and is not stopped. The fifth level is never touched.
     for limit in range(1, 13):
         chain = fresh(base, "depth stall")
         here = chain
@@ -414,9 +416,13 @@ def progress(tool, base):
             here = here / "c"
         Path(long(here)).mkdir()
         line = tool("progress", chain, limit, 3, 20)
-        end, calls, total, stalls = line.split()[1:5]
-        assert end == "TreeEnd.DepthLimit" and total == "4" and stalls == "0", f"limit {limit}: {line}"
+        end, calls, total, stalls, held = line.split()[1:6]
+        assert end == "TreeEnd.DepthLimit" and stalls == "0", f"limit {limit}: {line}"
+        assert total == "4" or held == "true", f"limit {limit}: {line}"
         assert int(calls) <= 4 // limit + 2, f"limit {limit}: {line}"
+        last = tool("remove", chain, 1000, 3)
+        assert removed(last)[0] == "TreeEnd.DepthLimit" and removed(last)[1] == 4 - int(total), f"limit {limit}: {last}"
+        assert not stopped(last), f"limit {limit}: {last}"
         here = chain
         for k in range(4):
             assert not os.path.lexists(long(here / "f")), f"limit {limit}: level {k} kept its file"
