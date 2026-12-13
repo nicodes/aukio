@@ -1183,14 +1183,19 @@ fn fs_owner(path: const u8[:]) -> i64 {
 var statfs_buf: u8[2176] = [0; 2176];
 
 // Whether the volume of the path in `name_buf`, whose file-system id `getattrlistat` gave as `fsid`, keeps owners of
-// its own. `statfs` follows a link at the path, so its file-system id must be the same. (Not the device: on the sealed
-// system volume, a snapshot, the entry's device differs from the volume's id.)
+// its own. `statfs` follows a link at the path, so it must be about the same volume: the same file-system id, or else
+// a volume mounted at exactly that path (the root of the sealed system volume, a snapshot, has another id in
+// `getattrlistat` than in `statfs`; a link put at the path cannot be the mount point of what it points to).
 fn local_fs(fsid: u64) -> bool {
     if statfs64(name_buf[0], statfs_buf) != 0 { return false; }
-    // struct statfs: f_fsid (8 bytes) at 48, f_flags at 64, f_fstypename (16 bytes) at 72.
+    // struct statfs: f_fsid (8 bytes) at 48, f_flags at 64, f_fstypename (16 bytes) at 72, f_mntonname (1024) at 88.
     var v: u64 = 0;
     for i in 8 { v = v | ((statfs_buf[48 + i] as u64) << (8 * i)); }
-    if v != fsid { return false; }
+    if v != fsid {
+        var k = 0;
+        while k < 1024 && statfs_buf[88 + k] == name_buf[k] && name_buf[k] != 0 { k += 1; }
+        if k >= 1024 || statfs_buf[88 + k] != 0 || name_buf[k] != 0 { return false; }
+    }
     var flags: u32 = 0;
     for i in 4 { flags = flags | ((statfs_buf[64 + i] as u32) << (8 * i)); }
     var e = 72;
