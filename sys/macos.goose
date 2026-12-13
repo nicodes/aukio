@@ -1039,8 +1039,9 @@ var attr_info:  u8[24] = [0; 24];
 var attr_mount: u8[24] = [0; 24];
 var attr_mode:  u8[24] = [0; 24];
 var attr_names: u8[24] = [0; 24];
-// For `fs_owner`: ATTR_CMN_DEVID, ATTR_CMN_OBJTYPE, ATTR_CMN_OWNERID, ATTR_CMN_ACCESSMASK (0x20000) and
-// ATTR_CMN_FILEID: device at 4, type at 8, owner at 12, mode at 16, file id (64 bits) at 20.
+// For `fs_owner`: ATTR_CMN_DEVID, ATTR_CMN_FSID, ATTR_CMN_OBJTYPE, ATTR_CMN_OWNERID, ATTR_CMN_ACCESSMASK (0x20000)
+// and ATTR_CMN_FILEID: device at 4, file-system id (64 bits) at 8, type at 16, owner at 20, mode at 24, file id (64
+// bits) at 28.
 var attr_owner: u8[24]   = [0; 24];
 var attr_buf:   u8[64]   = [0; 64];
 var name_buf:   u8[1025] = [0; 1025];
@@ -1134,18 +1135,21 @@ fn fs_kind(path: const u8[:]) -> i64 {
 // again afterwards: a path that names something else by then is unknown.
 fn fs_owner(path: const u8[:]) -> i64 {
     if !cstr(path) { return failure(63); }
-    attr_list(attr_owner, 2 | 8 | 32768 | 131072 | 33554432, 0);
+    // ATTR_CMN_DEVID, ATTR_CMN_FSID, ATTR_CMN_OBJTYPE, ATTR_CMN_OWNERID, ATTR_CMN_ACCESSMASK, ATTR_CMN_FILEID: device
+    // at 4, file-system id at 8, type at 16, owner at 20, mode at 24, file id at 28.
+    attr_list(attr_owner, 2 | 4 | 8 | 32768 | 131072 | 33554432, 0);
     if getattrlistat(AT_FDCWD, name_buf[0], attr_owner, attr_buf, 64, 1) < 0 {
         let e = errno();
         if e == 2 || e == 20 { return 0; }
         return failure(e);
     }
-    let kind = kind_of(attr_u32(8));
-    let uid = attr_u32(12);
-    let mode = attr_u32(16) & 4095;
+    let kind = kind_of(attr_u32(16));
+    let uid = attr_u32(20);
+    let mode = attr_u32(24) & 4095;
     let dev = attr_u32(4);
-    let file = attr_u64(20);
-    if kind == 3 || !local_fs(dev) { return kind * 16 + aukio::detail_OWN_UNKNOWN; }
+    let fsid = attr_u64(8);
+    let file = attr_u64(28);
+    if kind == 3 || !local_fs(fsid) { return kind * 16 + aukio::detail_OWN_UNKNOWN; }
     if uid != geteuid() { return kind * 16 + aukio::detail_OWN_OTHER; }
     // S_IWGRP | S_IWOTH.
     if mode & 18 != 0 { return kind * 16 + aukio::detail_OWN_SHARED; }
@@ -1170,7 +1174,7 @@ fn fs_owner(path: const u8[:]) -> i64 {
         }
         acl_free(acl);
     }
-    if getattrlistat(AT_FDCWD, name_buf[0], attr_owner, attr_buf, 64, 1) < 0 || attr_u32(4) != dev || attr_u64(20) != file {
+    if getattrlistat(AT_FDCWD, name_buf[0], attr_owner, attr_buf, 64, 1) < 0 || attr_u32(4) != dev || attr_u64(28) != file {
         own = aukio::detail_OWN_UNKNOWN;
     }
     return kind * 16 + own;
@@ -1178,14 +1182,15 @@ fn fs_owner(path: const u8[:]) -> i64 {
 
 var statfs_buf: u8[2176] = [0; 2176];
 
-// Whether the volume of the path in `name_buf`, whose device `getattrlistat` gave as `dev`, keeps owners of its own.
-// `statfs` follows a link at the path, so its file-system id must be that device too.
-fn local_fs(dev: u32) -> bool {
+// Whether the volume of the path in `name_buf`, whose file-system id `getattrlistat` gave as `fsid`, keeps owners of
+// its own. `statfs` follows a link at the path, so its file-system id must be the same. (Not the device: on the sealed
+// system volume, a snapshot, the entry's device differs from the volume's id.)
+fn local_fs(fsid: u64) -> bool {
     if statfs64(name_buf[0], statfs_buf) != 0 { return false; }
-    // struct statfs: f_fsid at 48, f_flags at 64, f_fstypename (16 bytes) at 72.
-    var v: u32 = 0;
-    for i in 4 { v = v | ((statfs_buf[48 + i] as u32) << (8 * i)); }
-    if v != dev { return false; }
+    // struct statfs: f_fsid (8 bytes) at 48, f_flags at 64, f_fstypename (16 bytes) at 72.
+    var v: u64 = 0;
+    for i in 8 { v = v | ((statfs_buf[48 + i] as u64) << (8 * i)); }
+    if v != fsid { return false; }
     var flags: u32 = 0;
     for i in 4 { flags = flags | ((statfs_buf[64 + i] as u32) << (8 * i)); }
     var e = 72;
