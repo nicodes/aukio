@@ -13,7 +13,7 @@ EXE = ".exe" if os.name == "nt" else ""
 # Every directory holding a program that imports `platform.aukio`, relative to the repository root.
 PLATFORM_PROGRAMS = (
     "examples/hello", "examples/echo", "examples/client", "examples/gameloop", "examples/timeouts", "examples/channels", "examples/simulation", "examples/supervisor",
-    "tests/net", "tests/process", "tests/fs", "benchmarks/echo", "benchmarks/micro", "tests/platform", "tests/layout/app", "tests/unit", "tests/sim", "tests/security", "tests/terminal", "tests/real", "benchmarks/resume",
+    "tests/net", "tests/process", "tests/fs", "benchmarks/echo", "benchmarks/micro", "benchmarks/fs", "tests/platform", "tests/layout/app", "tests/unit", "tests/sim", "tests/security", "tests/terminal", "tests/real", "benchmarks/resume",
 )
 
 

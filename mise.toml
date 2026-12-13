@@ -76,5 +76,5 @@ description = "Build Loon, Emden and Gabble (with audio) at their pinned release
 run = "python tools/fleet.py"
 
 [tasks.bench]
-description = "Run the benchmarks against Tokio (Linux; needs Cargo and a C compiler; never part of test). `mise run bench -- micro` runs one: resume, micro or echo"
+description = "Run the benchmarks against Tokio (Linux; needs Cargo and a C compiler; never part of test). `mise run bench -- micro` runs one: resume, micro, echo or fs"
 run = "python benchmarks/run.py"

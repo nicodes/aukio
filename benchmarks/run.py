@@ -1,6 +1,6 @@
 """Runs the benchmarks and writes benchmarks/results/<date>-v<version>.json (a measurement, not a test).
 
-    python benchmarks/run.py [name ...]      names: resume, micro, echo (default: all)
+    python benchmarks/run.py [name ...]      names: resume, micro, echo, fs (default: all)
 
 Every benchmark pins its processes with taskset (AUKIO_BENCH_CORES, default: micro on core 0, echo servers on core 0 and the load generator on cores 1-4), interleaves
 the Aukio and Tokio programs inside each round and keeps the raw runs, the medians and the spread. Linux only; never part of
@@ -21,7 +21,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-NAMES = ("resume", "micro", "echo")
+NAMES = ("resume", "micro", "echo", "fs")
 
 
 def text(command):
@@ -96,7 +96,7 @@ def main():
             results["build_flags"][flavor] = flags
             out = HERE / f".{name}-{flavor}.json"
             command = [sys.executable, "-I", str(HERE / f"{name}.py")]
-            if name in ("micro", "echo"):
+            if name in ("micro", "echo", "fs"):
                 command += ["--json", str(out)]
             done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
             sys.stdout.write(done.stdout)
