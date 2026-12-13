@@ -91,6 +91,12 @@ extern "aukio_libc" {
     fn getattrlistat(dirfd: i32, name: const u8&, attrs: u8[24]&, buf: u8[64]&, size: u64, options: u64) -> i32;
     fn fgetattrlist(fd: i32, attrs: u8[24]&, buf: u8[64]&, size: u64, options: u32) -> i32;
     fn getattrlistbulk(dirfd: i32, attrs: u8[24]&, buf: u64, size: u64, options: u64) -> i32;
+    // Extended access lists, read in their text form (`aukio::path_owner`).
+    fn acl_get_link_np(path: const u8&, ty: i32) -> u64;
+    fn acl_to_text(acl: u64, len: u64) -> u64;
+    fn acl_free(p: u64) -> i32;
+    // `statfs` with the 64-bit inode layout on both machines (plain `statfs` has the old one on x86-64).
+    fn statfs64(path: const u8&, buf: u8[2176]&) -> i32;
 }
 
 // kqueue filters and flags.
@@ -1029,10 +1035,14 @@ fn reap_orphans() {
 // The entry attributes asked for: ATTR_CMN_DEVID (2), ATTR_CMN_OBJTYPE (8), ATTR_CMN_OWNERID (0x8000) and
 // ATTR_CMN_FILEID (0x2000000), returned in that order after a 32-bit length: device at 4, type at 8, owner at 12, file
 // id (64 bits) at 16. The mount attributes: ATTR_CMN_DEVID and ATTR_DIR_MOUNTSTATUS (4): device at 4, status at 8.
-var attr_info:  u8[24]   = [0; 24];
-var attr_mount: u8[24]   = [0; 24];
-var attr_mode:  u8[24]   = [0; 24];
-var attr_names: u8[24]   = [0; 24];
+var attr_info:  u8[24] = [0; 24];
+var attr_mount: u8[24] = [0; 24];
+var attr_mode:  u8[24] = [0; 24];
+var attr_names: u8[24] = [0; 24];
+// For `fs_owner`: ATTR_CMN_DEVID, ATTR_CMN_FSID, ATTR_CMN_OBJTYPE, ATTR_CMN_OWNERID, ATTR_CMN_ACCESSMASK (0x20000)
+// and ATTR_CMN_FILEID: device at 4, file-system id (64 bits) at 8, type at 16, owner at 20, mode at 24, file id (64
+// bits) at 28.
+var attr_owner: u8[24]   = [0; 24];
 var attr_buf:   u8[64]   = [0; 64];
 var name_buf:   u8[1025] = [0; 1025];
 // The getattrlistbulk buffer, made once: one read returns at most this many bytes of records.
@@ -1045,6 +1055,9 @@ let UNKNOWN:        u64 = 18446744073709551615;
 
 // Whether the file-system calls can run here: always on macOS.
 fn fs_ready() -> bool { return true; }
+
+// Whether `c` separates path components: `/` only.
+fn fs_sep(c: u8) -> bool { return c == '/'; }
 
 fn attr_list(a: u8[24]&, common: u32, dir: u32) {
     for k in 24 { a[k] = 0; }
@@ -1112,6 +1125,96 @@ fn fs_kind(path: const u8[:]) -> i64 {
         return r;
     }
     return kind_of(attr_type());
+}
+
+// Who may change what is at `path` (`aukio::path_owner`): the kind code times 16 plus the ownership code (0 private,
+// 1 shared, 2 another owner, 3 unknown), 0 when nothing is there (ENOENT, ENOTDIR), or the failure. The owner and mode
+// come from one `getattrlistat` that does not follow a link (macOS has no O_PATH, and opening the entry would need
+// permission on it); for an entry of the user's with no group or other write bit the extended access list is read too
+// (`acl_get_link_np`, not following a link) and judged by `aukio::detail_acl_text`. The device and file id are read
+// again afterwards: a path that names something else by then is unknown.
+fn fs_owner(path: const u8[:]) -> i64 {
+    if !cstr(path) { return failure(63); }
+    // ATTR_CMN_DEVID, ATTR_CMN_FSID, ATTR_CMN_OBJTYPE, ATTR_CMN_OWNERID, ATTR_CMN_ACCESSMASK, ATTR_CMN_FILEID: device
+    // at 4, file-system id at 8, type at 16, owner at 20, mode at 24, file id at 28.
+    attr_list(attr_owner, 2 | 4 | 8 | 32768 | 131072 | 33554432, 0);
+    if getattrlistat(AT_FDCWD, name_buf[0], attr_owner, attr_buf, 64, 1) < 0 {
+        let e = errno();
+        if e == 2 || e == 20 { return 0; }
+        return failure(e);
+    }
+    let kind = kind_of(attr_u32(16));
+    let uid = attr_u32(20);
+    let mode = attr_u32(24) & 4095;
+    let dev = attr_u32(4);
+    let fsid = attr_u64(8);
+    let file = attr_u64(28);
+    if kind == 3 || !local_fs(fsid) { return kind * 16 + aukio::detail_OWN_UNKNOWN; }
+    if uid != geteuid() { return kind * 16 + aukio::detail_OWN_OTHER; }
+    // S_IWGRP | S_IWOTH.
+    if mode & 18 != 0 { return kind * 16 + aukio::detail_OWN_SHARED; }
+    var own = aukio::detail_OWN_PRIVATE;
+    // ACL_TYPE_EXTENDED.
+    let acl = acl_get_link_np(name_buf[0], 256);
+    if acl == 0 {
+        // ENOENT: no extended list; ENOTSUP and EOPNOTSUPP: a file system without them.
+        let e = errno();
+        if e != 2 && e != 45 && e != 102 { own = aukio::detail_OWN_UNKNOWN; }
+    } else {
+        let t = acl_to_text(acl, 0);
+        if t == 0 {
+            own = aukio::detail_OWN_UNKNOWN;
+        } else {
+            let n = strlen(t);
+            var text: u8[>..] = [];
+            for k in n as i64 { text.push(0); }
+            if n > 0 { peek_bytes(text[0], t, n); }
+            own = aukio::detail_acl_text(text[..], geteuid());
+            acl_free(t);
+        }
+        acl_free(acl);
+    }
+    if getattrlistat(AT_FDCWD, name_buf[0], attr_owner, attr_buf, 64, 1) < 0 || attr_u32(4) != dev || attr_u64(28) != file {
+        own = aukio::detail_OWN_UNKNOWN;
+    }
+    return kind * 16 + own;
+}
+
+var statfs_buf: u8[2176] = [0; 2176];
+
+// Whether the volume of the path in `name_buf`, whose file-system id `getattrlistat` gave as `fsid`, keeps owners of
+// its own. `statfs` follows a link at the path, so it must be about the same volume: the same file-system id, or else
+// a volume mounted at exactly that path (the root of the sealed system volume, a snapshot, has another id in
+// `getattrlistat` than in `statfs`; a link put at the path cannot be the mount point of what it points to).
+fn local_fs(fsid: u64) -> bool {
+    if statfs64(name_buf[0], statfs_buf) != 0 { return false; }
+    // struct statfs: f_fsid (8 bytes) at 48, f_flags at 64, f_fstypename (16 bytes) at 72, f_mntonname (1024) at 88.
+    var v: u64 = 0;
+    for i in 8 { v = v | ((statfs_buf[48 + i] as u64) << (8 * i)); }
+    if v != fsid {
+        var k = 0;
+        while k < 1024 && statfs_buf[88 + k] == name_buf[k] && name_buf[k] != 0 { k += 1; }
+        if k >= 1024 || statfs_buf[88 + k] != 0 || name_buf[k] != 0 { return false; }
+    }
+    var flags: u32 = 0;
+    for i in 4 { flags = flags | ((statfs_buf[64 + i] as u32) << (8 * i)); }
+    var e = 72;
+    while e < 88 && statfs_buf[e] != 0 { e += 1; }
+    return aukio::detail_mac_fs_local(statfs_buf[72..e], flags);
+}
+
+// Opens the folder at `path` for listing (O_DIRECTORY | O_NOFOLLOW, so a link is refused): the descriptor, NOT_FOLDER
+// (a link, a file or anything else), GONE (nothing there), or the failure.
+fn fs_open_folder(path: const u8[:]) -> i64 {
+    if !cstr(path) { return failure(63); }
+    let fd = open_dir(AT_FDCWD);
+    if fd < 0 {
+        let e = errno();
+        if e == 62 || e == 20 { return aukio::detail_FS_NOT_FOLDER; }
+        if e == 2 { return aukio::detail_FS_GONE; }
+        return failure(e);
+    }
+    return fd;
 }
 
 // Creates one folder at `path` and checks it (`fs_private_check`): 0, the system's code (positive) when something was
