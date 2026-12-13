@@ -751,10 +751,13 @@ def namespace_root(tool):
         folder = stage / "theirs"
         make = f"mkdir -m 755 '{folder}' && touch '{folder}/f' && chmod 644 '{folder}/f'"
         views = (f"'{binary}' owner '{folder}'", f"'{binary}' owner '{folder}/f'", f"'{binary}' owner /")
-        if subprocess.run(["unshare", "--map-root-user", "--map-auto", "true"], capture_output=True).returncode == 0:
+        # Groups kept: setgroups may be denied in the namespace. The probe checks that inner 1000 is mapped (it is
+        # not when the caller has no subordinate uids) and can be become.
+        as_inner = lambda uid: f"setpriv --reuid={uid} --regid={uid} --keep-groups"
+        probe = ["unshare", "--map-root-user", "--map-auto", "sh", "-c", f"{as_inner(1000)} true"]
+        if subprocess.run(probe, capture_output=True).returncode == 0:
             # Inner 0 is the caller, inner 1000 one of its subordinate uids. The shell is inner 0 with the namespace's
             # capabilities, so setpriv can become either.
-            as_inner = lambda uid: f"setpriv --reuid={uid} --regid={uid} --clear-groups"
             script = " && ".join([f"{as_inner(0)} sh -c \"{make}\"", f"{as_inner(0)} {views[0]}",
                                   *(f"{as_inner(1000)} {view}" for view in views)])
             how = "unshare"
@@ -776,7 +779,7 @@ def namespace_root(tool):
             print("ok fs: path_owner in a user namespace skipped (no mapped user namespace allowed)")
             return
         lines = done.stdout.strip().splitlines()
-        assert done.returncode == 0 and len(lines) == 4, (done.stdout, done.stderr)
+        assert done.returncode == 0 and len(lines) == 4, (how, done.stdout, done.stderr)
         assert lines[0] == "owner: Err.Ok PathKind.Folder Owner.Private false", lines
         assert lines[1] == "owner: Err.Ok PathKind.Folder Owner.Unknown false", lines
         assert lines[2] == "owner: Err.Ok PathKind.File Owner.Unknown false", lines
