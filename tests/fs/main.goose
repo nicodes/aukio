@@ -7,7 +7,7 @@
 //     goose run tests/fs/main.goose -- remove <path> <max entries> <max depth>
 //     goose run tests/fs/main.goose -- remove-repeat <path> <max entries> <calls>
 //     goose run tests/fs/main.goose -- until-done <path> <entries per call>
-//     goose run tests/fs/main.goose -- progress <path> <entries per call> <most calls>
+//     goose run tests/fs/main.goose -- progress <path> <entries per call> <max depth> <most calls>
 //     goose run tests/fs/main.goose -- private-check <path>
 //     goose run tests/fs/main.goose -- trylock <path>
 //     goose run tests/fs/main.goose -- twice <path>
@@ -34,7 +34,7 @@ fn number(text: const u8[:]) -> i64 {
 }
 
 fn show(r: aukio::Removed) {
-    print("remove: ", r.end, " ", r.removed, " ", r.failed, " ", r.err, " '", failure[..r.failure_n], "'");
+    print("remove: ", r.end, " ", r.removed, " ", r.failed, " ", r.err, " '", failure[..r.failure_n], "' ", r.stopped);
 }
 
 // `folder`/p<i>, and with ".lock" after it when `lock`.
@@ -217,19 +217,19 @@ fn main() {
             }
         }
     } else if cmd == "progress" {
-        // Every call that stops at the entry limit must have removed something, or a loop calling it never ends.
+        // The game-loop form: call again while the result is EntryLimit. Every EntryLimit call must have removed
+        // something, or the loop never ends.
         var calls = 0;
         var total = 0;
         var stalled = 0;
-        var last = aukio::TreeEnd.EntryLimit;
-        while calls < number(a[4]) && last == aukio::TreeEnd.EntryLimit {
+        var r = aukio::Removed { aukio::TreeEnd.EntryLimit, 0, 0, aukio::Err.Ok, 0, false };
+        while calls < number(a[5]) && r.end == aukio::TreeEnd.EntryLimit {
             calls += 1;
-            let r = aukio::remove_tree(path, aukio::TreeLimits { number(a[3]), 64 }, failure);
+            r = aukio::remove_tree(path, aukio::TreeLimits { number(a[3]), number(a[4]) }, failure);
             total += r.removed;
-            last = r.end;
             if r.end == aukio::TreeEnd.EntryLimit && r.removed == 0 { stalled += 1; }
         }
-        print("progress: ", last, " ", calls, " ", total, " ", stalled);
+        print("progress: ", r.end, " ", calls, " ", total, " ", stalled, " ", r.stopped, " ", r.failed, " ", r.err);
     } else if cmd == "private-check" {
         // The check create_private_dir makes right after its mkdir, on a folder that is already there: what the call
         // sees when someone swaps one of the user's folders in at that moment.

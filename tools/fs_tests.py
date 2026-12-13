@@ -139,11 +139,17 @@ def fresh(base, name):
 
 
 def removed(line):
-    """`remove: <end> <removed> <failed> <err> '<path>'` as a tuple."""
+    """`remove: <end> <removed> <failed> <err> '<path>' <stopped>` as a tuple, without `stopped`."""
     head, _, rest = line.partition(" '")
     parts = head.split(" ")
     assert parts[0] == "remove:", line
-    return parts[1], int(parts[2]), int(parts[3]), " ".join(parts[4:]), rest[:-1] if rest.endswith("'") else rest
+    where, _, _ = rest.rpartition("' ")
+    return parts[1], int(parts[2]), int(parts[3]), " ".join(parts[4:]), where
+
+
+def stopped(line):
+    """The `stopped` field of a `remove:` line."""
+    return line.rpartition("' ")[2] == "true"
 
 
 def plant_links(folder, victim, depth):
@@ -389,11 +395,82 @@ def progress(tool, base):
             here = here / "c"
         Path(long(here)).mkdir(parents=True)
         for root, entries in ((tree, 305), (chain, 61)):
-            line = tool("progress", root, limit, 2 * entries)
+            line = tool("progress", root, limit, 64, 2 * entries)
             calls = -(-entries // limit)
-            assert line == f"progress: TreeEnd.Done {calls} {entries} 0", f"limit {limit}, {entries} entries: {line}"
+            assert line == f"progress: TreeEnd.Done {calls} {entries} 0 false 0 Err.Ok", \
+                f"limit {limit}, {entries} entries: {line}"
             assert not os.path.lexists(long(root))
     print("ok fs: every call that stops at the entry limit makes progress (limits 1 to 3, 305 and 61 entries)")
+
+    # Entries that can never be removed fill the limit: the loop "call again while EntryLimit" must still end, with the
+    # terminal reason. A 10-deep chain with a file at each level, removed with max_depth 3: the files of the root and
+    # the first three levels go, the fourth level is left; every limit from 1 to 12 ends in DepthLimit.
+    for limit in range(1, 13):
+        chain = fresh(base, "depth stall")
+        here = chain
+        for k in range(10):
+            Path(long(here)).mkdir(parents=True, exist_ok=True)
+            open(long(here / "f"), "w").close()
+            here = here / "c"
+        Path(long(here)).mkdir()
+        line = tool("progress", chain, limit, 3, 20)
+        end, calls, total, stalls = line.split()[1:5]
+        assert end == "TreeEnd.DepthLimit" and total == "4" and stalls == "0", f"limit {limit}: {line}"
+        assert int(calls) <= 4 // limit + 2, f"limit {limit}: {line}"
+        here = chain
+        for k in range(4):
+            assert not os.path.lexists(long(here / "f")), f"limit {limit}: level {k} kept its file"
+            here = here / "c"
+        assert os.path.lexists(long(here / "f")), f"limit {limit}: the level past max_depth was touched"
+    fresh(base, "depth stall")
+    if not WINDOWS and os.geteuid() != 0:
+        # A read-only folder of ten files: nothing can go; every limit ends at once in Failed, stopped below 11.
+        for limit in range(1, 13):
+            tree = fresh(base, "failure stall")
+            (tree / "ro").mkdir(parents=True)
+            for k in range(10):
+                (tree / "ro" / f"f{k}").write_text("x")
+            os.chmod(tree / "ro", 0o555)
+            try:
+                line = tool("progress", tree, limit, 64, 20)
+            finally:
+                os.chmod(tree / "ro", 0o755)
+            parts = line.split()
+            want = ["TreeEnd.Failed", "1", "0", "0", "true" if limit < 11 else "false", str(min(limit, 10)),
+                    "Err.PermissionDenied"]
+            assert parts[1:] == want, f"limit {limit}: {line}"
+            assert len(os.listdir(tree / "ro")) == 10
+        fresh(base, "failure stall")
+        # Unremovable entries ahead of removable ones: a read-only folder with 30 files and one writable folder of ten
+        # removable files. A small limit may be filled by the read-only files first (Failed, stopped, nothing
+        # removed) or reach the writable folder (EntryLimit, something removed); a large limit sees everything and
+        # reports Failed, not stopped, with every removable file gone.
+        tree = fresh(base, "blocked first")
+        (tree / "ro" / "w").mkdir(parents=True)
+        for k in range(30):
+            (tree / "ro" / f"f{k:02d}").write_text("x")
+        for k in range(10):
+            (tree / "ro" / "w" / f"g{k}").write_text("x")
+        os.chmod(tree / "ro", 0o555)
+        try:
+            small = tool("remove", tree, 1, 64)
+            loop = tool("progress", tree, 1, 64, 100)
+            big = tool("remove", tree, 1000, 64)
+        finally:
+            os.chmod(tree / "ro", 0o755)
+        end, gone, failed, err, _ = removed(small)
+        assert stopped(small) and ((end, gone, failed) == ("TreeEnd.Failed", 0, 1) or (end == "TreeEnd.EntryLimit"
+                                                                                       and gone == 1)), small
+        assert loop.split()[1] == "TreeEnd.Failed" and loop.split()[4] == "0" and loop.split()[5] == "true", loop
+        end, gone, failed, err, _ = removed(big)
+        assert (end, failed, stopped(big)) == ("TreeEnd.Failed", 31, False), big
+        assert os.listdir(tree / "ro" / "w") == [] and len(os.listdir(tree / "ro")) == 31
+        fresh(base, "blocked first")
+        print(f"ok fs: unremovable entries end the loop (DepthLimit and Failed with limits 1 to 12); blocked first: "
+              f"limit 1 gave {removed(small)[0]} stopped, limit 1000 Failed not stopped with the rest removed")
+    else:
+        print("ok fs: unremovable entries end the loop (DepthLimit with limits 1 to 12; read-only folder cases need "
+              "POSIX and not root)")
 
 
 def timed(tool, *args):

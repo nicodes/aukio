@@ -51,9 +51,12 @@ enum TreeEnd {
 
 // The result of `aukio::remove_tree`: how it ended, how many entries it removed and how many it could not, and the
 // first failure: its error, and its path relative to the root in the first `failure_n` bytes of the `failure` slice
-// the caller passed (cut to fit). `err` is `Err.Ok` when nothing failed. A path that is not usable (empty, ending in
-// `.` or `..`, holding a NUL byte) or limits out of range are `Failed` with `Err.Invalid`.
-struct Removed { end: TreeEnd, removed: i64, failed: i64, err: Err, failure_n: i64 }
+// the caller passed (cut to fit). `err` is `Err.Ok` when nothing failed. `stopped` is true when the call stopped at
+// `max_entries` before it had seen the whole tree: with `EntryLimit` always; with `DepthLimit` or `Failed` it means
+// the limit was filled by entries it could not remove, so entries it has not reached may still be removable by a call
+// with a larger limit, where `stopped` false means everything left was seen and could not be removed. A path that is
+// not usable (empty, ending in `.` or `..`, holding a NUL byte) or limits out of range are `Failed` with `Err.Invalid`.
+struct Removed { end: TreeEnd, removed: i64, failed: i64, err: Err, failure_n: i64, stopped: bool = false }
 
 // A lock taken with `aukio::try_lock_file`: the open descriptor (handle on Windows) the lock lives on, and the number
 // of that taking, so that a copy of a lock already released is recognised even when the system has given the same
@@ -321,20 +324,23 @@ fn detail_fs_reset(parent: i64) {
 // users can change.
 //
 // It removes what the calling user may remove and goes on past what it may not (counted in `failed`, the first
-// reported with its relative path in `failure`); the folders above such an entry stay. `limits` bound the work: it
-// stops with `TreeEnd.EntryLimit` once it has dealt with `max_entries` entries (removed, failed, found gone, or left at
-// the depth limit; entering a folder is not counted), and leaves folders deeper than `max_depth` with
-// `TreeEnd.DepthLimit`. So a call that ends with `EntryLimit` has dealt with at least one entry, and in a tree it may
-// remove has removed at least one: calling it again until it returns `Done` or `Missing` always ends. Folders are
-// read a bounded chunk at a time (at most 4 KiB of names, about 170 entries, per read), so one call does at most
-// `max_entries` removals plus one folder removal per level it leaves, opens at most `max_entries + max_depth`
+// reported with its relative path in `failure`); the folders above such an entry stay. `limits` bound the work: a call
+// deals with at most `max_entries` entries (removed, failed, found gone, or left at the depth limit; entering a folder
+// is not counted) and leaves folders deeper than `max_depth`. A call that reaches `max_entries` returns
+// `TreeEnd.EntryLimit` only if it removed at least one entry (or found one gone): the tree shrank, and a loop that calls
+// again while the result is `EntryLimit` always ends. A call whose limit was filled by entries it could not remove
+// returns what it met, `DepthLimit` or else `Failed` with the first failure, and sets `stopped`: entries it did not
+// reach may still be removable with a larger limit. Without `stopped`, `DepthLimit` and `Failed` mean the whole tree
+// was seen and what is left cannot be removed (within `max_depth`). Entries that keep turning into folders while the
+// call removes them can fill the limit too: then it is `Failed` with `Err.Again`.
+//
+// Folders are read a bounded chunk at a time (at most 4 KiB of names, about 170 entries, per read), so one call does at
+// most `max_entries` removals plus one folder removal per level it leaves, opens at most `max_entries + max_depth`
 // folders, makes about that many folder reads, and holds one descriptor and one chunk (about 8 KiB) per open level,
 // whatever the size of a folder. It blocks while it works; in a game loop pass a `max_entries` of a few hundred per
-// frame and call it until it returns `Done` or `Missing`. Entries it could not remove are dealt with again by every
-// call: when a call ends with `EntryLimit` having removed nothing, only such entries filled its limit; raise the limit
-// or stop.
+// frame and call it again while it returns `EntryLimit`.
 fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[:]) -> aukio::Removed {
-    var r = aukio::Removed { aukio::TreeEnd.Done, 0, 0, aukio::Err.Ok, 0 };
+    var r = aukio::Removed { aukio::TreeEnd.Done, 0, 0, aukio::Err.Ok, 0, false };
     if !detail_fs_path_ok(path) || limits.max_entries < 1 || limits.max_depth < 0 || limits.max_depth > 1024 {
         r.end = aukio::TreeEnd.Failed;
         r.err = aukio::Err.Invalid;
@@ -359,7 +365,9 @@ fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[
     // however deep the first one is; the descent is bounded by `max_depth` instead.
     var charged: i64  = 0;
     var deep:    bool = false;
-    var capped:  bool = false;
+    // Entries found gone (removed by someone else meanwhile): like removals, they shrink the tree.
+    var vanished: i64  = 0;
+    var capped:   bool = false;
     // Every folder entered must be on the root's parent's mount.
     let device = aukio_sys::fs_device(parent);
     // The root itself: a folder to walk, or an entry to remove. An entry that turns into a folder while it is being
@@ -434,7 +442,9 @@ fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[
                 let d = aukio_sys::fs_rmdir(up, detail_fs_cur, lv.dir);
                 if d == 0 {
                     r.removed += 1;
-                } else if d != detail_FS_GONE {
+                } else if d == detail_FS_GONE {
+                    vanished += 1;
+                } else {
                     detail_fs_fail(r, detail_fs_err(d), detail_fs_cur, failure);
                     stays = true;
                 }
@@ -462,7 +472,10 @@ fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[
             }
             continue;
         }
-        if h == detail_FS_GONE { continue; }
+        if h == detail_FS_GONE {
+            vanished += 1;
+            continue;
+        }
         if h == detail_FS_NOT_FOLDER {
             let u = aukio_sys::fs_unlink(lv.dir, detail_fs_cur);
             if u == 0 {
@@ -471,7 +484,9 @@ fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[
                 // It became a folder after it was opened: look at it again (charged again, so a swap back and forth
                 // cannot keep the call going).
                 detail_fs_levels[top].next = lv.next;
-            } else if u != detail_FS_GONE {
+            } else if u == detail_FS_GONE {
+                vanished += 1;
+            } else {
                 detail_fs_fail(r, detail_fs_err(u), detail_fs_cur, failure);
                 detail_fs_levels[top].keeps = true;
             }
@@ -485,12 +500,19 @@ fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[
         detail_fs_levels[top].keeps = true;
     }
     detail_fs_reset(parent);
-    if capped {
+    // `EntryLimit` only when the tree shrank, so "call again while EntryLimit" always ends; a call whose limit was
+    // filled by entries it could not remove reports what it met instead, with `stopped` set.
+    r.stopped = capped;
+    if capped && (r.removed > 0 || vanished > 0) {
         r.end = aukio::TreeEnd.EntryLimit;
     } else if deep {
         r.end = aukio::TreeEnd.DepthLimit;
     } else if r.failed > 0 {
         r.end = aukio::TreeEnd.Failed;
+    } else if capped {
+        // The limit was filled by entries that kept turning into folders while the call removed them.
+        r.end = aukio::TreeEnd.Failed;
+        r.err = aukio::Err.Again;
     }
     return r;
 }
