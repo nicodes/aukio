@@ -297,15 +297,15 @@ struct OwnerInfo { err: Err, kind: PathKind, owner: Owner, sticky: bool = false 
 //
 // `sticky` says whether a folder whose owner is the caller or the system lets anyone else at most add entries to it,
 // not remove or rename those of others: on Linux and macOS when the folder has the sticky bit (S_ISVTX, as on `/tmp`:
-// only an entry's owner, the folder's owner and root may then remove or rename it); on Windows when every allowing
-// entry of its access list that applies to the folder itself (not one for new children only) and names anyone but the
-// caller and the system grants nothing beyond listing it, adding a file or subfolder, traversing it, reading or writing
-// its attributes and extended attributes, and reading its permissions (`C:\`, `C:\ProgramData` and `C:\Windows\Temp`
-// are sticky so): FILE_DELETE_CHILD, DELETE, WRITE_DAC, WRITE_OWNER, ACCESS_SYSTEM_SECURITY, MAXIMUM_ALLOWED,
-// GENERIC_WRITE, GENERIC_ALL or any other right, a missing list, an allowing entry of a kind this call does not read,
-// or a list it cannot read make it not sticky. A Windows folder that no one else may write to at all is sticky too.
-// Others may still remove an entry of a sticky folder that itself lets them (its own access list on Windows), which its
-// own `path_owner` shows. `sticky` is false for files, links, `Other` and `Unknown`.
+// only an entry's owner, the folder's owner and root may then remove or rename it); on Windows when someone else may
+// write to it (`Shared` or `SystemShared`) and every allowing entry of its access list that applies to the folder
+// itself (not one for new children only) and names anyone but the caller and the system grants nothing beyond listing
+// it, adding a file or subfolder, traversing it, reading or writing its attributes and extended attributes, and reading
+// its permissions (`C:\` and `C:\ProgramData` are, on GitHub's Windows runners): FILE_DELETE_CHILD, DELETE, WRITE_DAC,
+// WRITE_OWNER, ACCESS_SYSTEM_SECURITY, MAXIMUM_ALLOWED, GENERIC_WRITE, GENERIC_ALL or any other right, a missing list,
+// an allowing entry of a kind this call does not read, or a list it cannot read make it not sticky. Others may still
+// remove an entry of a sticky folder that itself lets them (its own access list on Windows), which its own `path_owner`
+// shows. `sticky` is false for files, links, `Other` and `Unknown`.
 //
 // A folder is not private when what is created in it would not be: an access-list entry that only passes on to new
 // children and lets anyone else write (a Linux default access list, an inheritable `allow` entry on macOS or Windows)
