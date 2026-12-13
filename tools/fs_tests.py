@@ -419,7 +419,8 @@ def progress(tool, base):
         end, calls, total, stalls, held = line.split()[1:6]
         assert end == "TreeEnd.DepthLimit" and stalls == "0", f"limit {limit}: {line}"
         assert total == "4" or held == "true", f"limit {limit}: {line}"
-        assert int(calls) <= 4 // limit + 2, f"limit {limit}: {line}"
+        # Each call meets the folder left at the depth limit once, so it removes at least limit - 1 files.
+        assert int(calls) <= -(-4 // max(limit - 1, 1)) + 1, f"limit {limit}: {line}"
         last = tool("remove", chain, 1000, 3)
         assert removed(last)[0] == "TreeEnd.DepthLimit" and removed(last)[1] == 4 - int(total), f"limit {limit}: {last}"
         assert not stopped(last), f"limit {limit}: {last}"
