@@ -51,10 +51,11 @@ enum TreeEnd {
 
 // The result of `aukio::remove_tree`: how it ended, how many entries it removed and how many it could not, and the
 // first failure: its error, and its path relative to the root in the first `failure_n` bytes of the `failure` slice
-// the caller passed (cut to fit). `err` is `Err.Ok` when nothing failed. `stopped` is true when the call stopped at
-// `max_entries` before it had seen the whole tree: with `EntryLimit` always; with `DepthLimit` or `Failed` it means
-// the limit was filled by entries it could not remove, so entries it has not reached may still be removable by a call
-// with a larger limit, where `stopped` false means everything left was seen and could not be removed. A path that is
+// the caller passed (cut to fit). `err` is `Err.Ok` when nothing failed. `stopped` is true when the call ended before
+// it had seen the whole tree as it is now: it reached `max_entries`, or another process changed the tree under it in
+// a way it could not follow to the end. With `EntryLimit` it always is; with `DepthLimit` or `Failed` it means removable
+// entries may remain, so call again (with a larger limit if the limit was filled), where `stopped` false means
+// everything left was seen and could not be removed. A path that is
 // not usable (empty, ending in `.` or `..`, holding a NUL byte) or limits out of range are `Failed` with `Err.Invalid`.
 struct Removed { end: TreeEnd, removed: i64, failed: i64, err: Err, failure_n: i64, stopped: bool = false }
 
@@ -218,7 +219,8 @@ fn aukio::remove_locked_file(lock: aukio::FileLock&, path: const u8[:]) -> aukio
 // One open folder of the walk: its handle, its own name (bytes `name_off..name_off + name_len` of the walk's path
 // store), the names of its current listing chunk (`first..last` in the walk's bounds) and the next one to look at,
 // whether its listing reached its end, whether the next read starts the listing again, whether it was listed a second
-// time, and whether something in it stays (so it cannot be removed).
+// time, whether something in it stays (so it cannot be removed), and which name of its chunk is being looked at a
+// second time because it changed meanwhile.
 struct detail_FsLevel {
     dir:      i64  = -1,
     name_off: i64  = 0,
@@ -230,6 +232,7 @@ struct detail_FsLevel {
     restart:  bool = false,
     relisted: bool = false,
     keeps:    bool = false,
+    retry:    i64  = -1,
 }
 
 // The walk's state, kept in globals so the walk is one flat loop: the open folders, the names of each open folder's
@@ -283,10 +286,15 @@ fn detail_fs_read(level: i64, r: aukio::Removed&, failure: u8[:]) {
     detail_fs_drop_chunk(level);
     let restart = detail_fs_levels[level].restart;
     detail_fs_levels[level].restart = false;
+    detail_fs_levels[level].retry = -1;
     let l = aukio_sys::fs_list(detail_fs_levels[level].dir, restart, detail_fs_names, detail_fs_bounds);
     detail_fs_levels[level].last = detail_fs_bounds.len / 2;
     if l == 0 { detail_fs_levels[level].ended = true; }
-    if l < 0 {
+    if l == detail_FS_GONE {
+        // Someone else removed it after it was opened: nothing more to read; its name is looked at when it is left.
+        detail_fs_levels[level].ended = true;
+        detail_fs_levels[level].relisted = true;
+    } else if l < 0 {
         // A folder that cannot be listed stays, and so does everything above it.
         detail_fs_levels[level].ended = true;
         detail_fs_levels[level].keeps = true;
@@ -300,7 +308,7 @@ fn detail_fs_push(h: i64) {
     let off = detail_fs_path.len;
     for b in detail_fs_cur { detail_fs_path.push(b); }
     let at = detail_fs_bounds.len / 2;
-    detail_fs_levels.push(detail_FsLevel { h, off, detail_fs_cur.len, at, at, at, false, false, false, false });
+    detail_fs_levels.push(detail_FsLevel { h, off, detail_fs_cur.len, at, at, at, false, false, false, false, -1 });
 }
 
 // Closes every open folder and the root's parent, and empties the walk's state.
@@ -312,6 +320,40 @@ fn detail_fs_reset(parent: i64) {
     detail_fs_bounds.clear();
     detail_fs_path.clear();
     detail_fs_cur.clear();
+}
+
+// The test hook's setting (see `aukio::detail_fs_test_hook`).
+var detail_fs_hook_kind: i64     = 0;
+var detail_fs_hook_name: u8[>..] = [];
+var detail_fs_hook_path: u8[>..] = [];
+
+// A test hook: makes the next `remove_tree` change its own tree at one chosen moment, so a race with another process
+// can be tested without timing. `kind` 1 removes the folder named `name` right after the walk opened it, before it is
+// listed; 2 replaces the folder named `name`, once the walk has emptied it, with a file at `path`; 3 creates a file at
+// `path` inside the folder named `name` once the walk has emptied it. It fires once; 0 clears it. Only for tests.
+fn aukio::detail_fs_test_hook(kind: i64, name: const u8[:], path: const u8[:]) {
+    detail_fs_hook_kind = kind;
+    detail_fs_hook_name.clear();
+    detail_fs_hook_name.append(name);
+    detail_fs_hook_path.clear();
+    detail_fs_hook_path.append(path);
+}
+
+// Fires the test hook if it is set for `kind` and the entry `detail_fs_cur` of folder `dir`.
+fn detail_fs_hook(kind: i64, dir: i64, device: u64) {
+    if detail_fs_hook_kind != kind { return; }
+    var text: u8[>..] = [];
+    aukio_sys::fs_name_text(detail_fs_cur, text);
+    if text != detail_fs_hook_name { return; }
+    detail_fs_hook_kind = 0;
+    if kind == 1 || kind == 2 {
+        let h = aukio_sys::fs_enter(dir, detail_fs_cur, device);
+        if h >= 0 { aukio_sys::fs_rmdir(dir, detail_fs_cur, h); }
+    }
+    if kind == 2 || kind == 3 {
+        var lock = aukio::try_lock_file(detail_fs_hook_path).lock;
+        aukio::unlock_file(lock);
+    }
 }
 
 // Removes the file, link or folder at `path`, with everything in a folder, and never follows a link to do it: below
@@ -333,6 +375,12 @@ fn detail_fs_reset(parent: i64) {
 // reach may still be removable with a larger limit. Without `stopped`, `DepthLimit` and `Failed` mean the whole tree
 // was seen and what is left cannot be removed (within `max_depth`). Entries that keep turning into folders while the
 // call removes them can fill the limit too: then it is `Failed` with `Err.Again`.
+//
+// Another process may remove or replace entries while it works. An entry or folder found gone counts as removed; a
+// folder removed after the walk opened it is not a failure; a folder whose name holds something else by the time the
+// walk removes it (a file, another folder, new entries) is looked at once more as what it is now. If it changes again,
+// or it is the root, the call ends with `stopped` set: `EntryLimit` if it got anywhere, else `Failed` with `Err.Again`
+// and that path. So a terminal result without `stopped` is never caused by such a change.
 //
 // Folders are read a bounded chunk at a time (at most 4 KiB of names, about 170 entries, per read), so one call does at
 // most `max_entries` removals plus one folder removal per level it leaves, opens at most `max_entries + max_depth`
@@ -368,6 +416,8 @@ fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[
     // Entries found gone (removed by someone else meanwhile): like removals, they shrink the tree.
     var vanished: i64  = 0;
     var capped:   bool = false;
+    // Set when the tree changed under the call in a way it could not follow to the end: the caller must call again.
+    var unsure: bool = false;
     // Every folder entered must be on the root's parent's mount.
     let device = aukio_sys::fs_device(parent);
     // The root itself: a folder to walk, or an entry to remove. An entry that turns into a folder while it is being
@@ -439,11 +489,29 @@ fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[
                 aukio_sys::fs_close(lv.dir);
             } else {
                 charged += 1;
+                detail_fs_hook(2, up, device);
+                detail_fs_hook(3, up, device);
                 let d = aukio_sys::fs_rmdir(up, detail_fs_cur, lv.dir);
                 if d == 0 {
                     r.removed += 1;
                 } else if d == detail_FS_GONE {
                     vanished += 1;
+                } else if d == detail_FS_NOT_FOLDER || d == detail_FS_NOT_SAME {
+                    // It changed after the walk listed it: the folder is gone and something else has its name, or
+                    // entries were added to it. Look at the name once more, as whatever it is now; if it changes again,
+                    // or it is the root, the call ends with `stopped` so that the caller calls again.
+                    if d == detail_FS_NOT_FOLDER { vanished += 1; }
+                    let at = if top > 0 { detail_fs_levels[top - 1].next - 1 } else { -1 };
+                    if top > 0 && detail_fs_levels[top - 1].retry != at {
+                        detail_fs_levels[top - 1].retry = at;
+                        detail_fs_levels[top - 1].next = at;
+                    } else {
+                        unsure = true;
+                        if d == detail_FS_NOT_SAME {
+                            detail_fs_fail(r, aukio::Err.Again, detail_fs_cur, failure);
+                            stays = true;
+                        }
+                    }
                 } else {
                     detail_fs_fail(r, detail_fs_err(d), detail_fs_cur, failure);
                     stays = true;
@@ -463,6 +531,7 @@ fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[
         // Entering a folder is not charged; anything else done with this entry is.
         if h < 0 || top + 1 > limits.max_depth { charged += 1; }
         if h >= 0 {
+            detail_fs_hook(1, lv.dir, device);
             if top + 1 > limits.max_depth {
                 aukio_sys::fs_close(h);
                 deep = true;
@@ -502,15 +571,16 @@ fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[
     detail_fs_reset(parent);
     // `EntryLimit` only when the tree shrank, so "call again while EntryLimit" always ends; a call whose limit was
     // filled by entries it could not remove reports what it met instead, with `stopped` set.
-    r.stopped = capped;
-    if capped && (r.removed > 0 || vanished > 0) {
+    r.stopped = capped || unsure;
+    if r.stopped && (r.removed > 0 || vanished > 0) {
         r.end = aukio::TreeEnd.EntryLimit;
     } else if deep {
         r.end = aukio::TreeEnd.DepthLimit;
     } else if r.failed > 0 {
         r.end = aukio::TreeEnd.Failed;
-    } else if capped {
-        // The limit was filled by entries that kept turning into folders while the call removed them.
+    } else if r.stopped {
+        // The limit was filled by entries that kept turning into folders while the call removed them, or a folder
+        // kept changing after it was listed.
         r.end = aukio::TreeEnd.Failed;
         r.err = aukio::Err.Again;
     }

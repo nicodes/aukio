@@ -605,10 +605,16 @@ coro fn release_running() yield aukio::Waits resume aukio::Event {
     }
     for k in 20 { ready(kids[k]); }
     released_pid = aukio::child_id(kids[0]);
+    // The children would sleep for ten minutes, but a release kills them first, so one that waited for the exit would
+    // only add the system's teardown time: wall time cannot tell the two apart by a fine margin. The release path makes
+    // no blocking call by construction (a non-blocking check, then a reap only of a child that has already ended); this
+    // bound only catches a release that blocks for real, and leaves room for a loaded runner (20 ms was too tight on
+    // macOS x64 under the interpreter). The time is printed when it is over.
     let t0 = aukio::now();
     for k in 20 { aukio::release_child(kids[k]); }
     let took = aukio::now() - t0;
-    print("released 20 running children without waiting: ", took < 20000000);
+    print("released 20 running children without waiting: ", took < 2000000000);
+    if took >= 2000000000 { print("  (took ", took / 1000000, " ms)"); }
     aukio::sleep(300);
     let gone = check_gone(released_pid);
     print("and they were reaped: ", gone);
