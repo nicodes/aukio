@@ -19,7 +19,7 @@ bad limits: Err.Invalid Err.Invalid
 acl text: 0 0 1 1 1 1 3 0
 acl bytes: 0 0 1 1 1 3 3 1 3 0 1
 posix acl: 0 0 1 1 0 1 0 1 3 3 3
-linux fs: true true true true true true true true | false false false false false false false false false
+linux fs: true true true true true true true | false false false false false false false false false false
 mac fs: true true false false false false false false false false
 form 'a/': true 'a'
 form 'a//': true 'a'

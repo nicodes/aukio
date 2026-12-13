@@ -94,6 +94,7 @@ extern "aukio_libc" {
     fn geteuid() -> u32;
     fn fstatfs(fd: i32, buf: u8[128]&) -> i32;
     fn getxattr(path: const u8&, name: const u8&, value: u8[1028]&, size: u64) -> i64;
+    fn fgetxattr(fd: i32, name: const u8&, value: u8[1028]&, size: u64) -> i64;
     fn lseek(fd: i32, off: i64, whence: i32) -> i64;
 }
 // `dlsym` finds the address of the C library's `environ`, which a child's environment starts from. It is in libc from
@@ -1370,7 +1371,7 @@ fn fs_owner(path: const u8[:]) -> i64 {
         // S_IWGRP | S_IWOTH.
         own = aukio::detail_OWN_SHARED;
     } else if kind == 2 {
-        own = default_acl(fd);
+        own = default_acl(fd, path);
     }
     close(fd);
     return kind * 16 + own;
@@ -1419,19 +1420,47 @@ fn overflow_uid() -> i64 {
 
 var xattr_buf: u8[1028] = [0; 1028];
 
-// The verdict on the default access list of the folder open as `fd` (an O_PATH descriptor, which `fgetxattr` does
-// not take, so through its /proc/self/fd entry): OWN_PRIVATE when there is none, OWN_UNKNOWN when it cannot be read.
-fn default_acl(fd: i64) -> i64 {
-    cstr_number("/proc/self/fd/", fd);
+// The verdict on the default access list of the folder open as `fd` (an O_PATH descriptor of `path`, which
+// `fgetxattr` does not take): OWN_PRIVATE when there is none, OWN_UNKNOWN when it cannot be read. The folder is opened
+// again for reading (no link followed) and read only if that is the same folder (device and inode). One the caller
+// may not read is read through its /proc/self/fd entry instead, and only if that entry is this very folder before and
+// after the read: a /proc that is not the real one (a file system mounted over it, with folders at those names) could
+// otherwise answer ENODATA for a folder that has a default access list.
+fn default_acl(fd: i64, path: const u8[:]) -> i64 {
+    if stat_fd(fd) != 0 { return aukio::detail_OWN_UNKNOWN; }
+    let dev = stat_dev();
+    let ino = stat_ino();
     var attr: u8[>..] = [];
     attr.append("system.posix_acl_default");
     attr.push(0);
-    let n = getxattr(name_buf[0], attr[0], xattr_buf, 1028);
-    if n < 0 {
-        // ENODATA: none; ENOTSUP: a file system without access lists.
-        let e = errno();
-        return if e == 61 || e == 95 { aukio::detail_OWN_PRIVATE } else { aukio::detail_OWN_UNKNOWN };
+    if !cstr(path) { return aukio::detail_OWN_UNKNOWN; }
+    let d = fs_open(name_buf[0], o_directory() | o_nofollow() | o_common(), 0);
+    if d >= 0 {
+        var verdict = aukio::detail_OWN_UNKNOWN;
+        if stat_fd(d) == 0 && stat_dev() == dev && stat_ino() == ino {
+            let n = fgetxattr(d, attr[0], xattr_buf, 1028);
+            verdict = acl_verdict(n, errno());
+        }
+        close(d);
+        return verdict;
     }
+    cstr_number("/proc/self/fd/", fd);
+    if !proc_entry_is(dev, ino) { return aukio::detail_OWN_UNKNOWN; }
+    let n = getxattr(name_buf[0], attr[0], xattr_buf, 1028);
+    let e = errno();
+    if !proc_entry_is(dev, ino) { return aukio::detail_OWN_UNKNOWN; }
+    return acl_verdict(n, e);
+}
+
+// Whether the path in `name_buf`, followed, is the file of device `dev` and inode `ino`.
+fn proc_entry_is(dev: u64, ino: u64) -> bool {
+    return stat_name(AT_FDCWD, 0) == 0 && stat_dev() == dev && stat_ino() == ino;
+}
+
+// The verdict on a default access list read into `xattr_buf` (`n` bytes, or failed with `e`): ENODATA means none,
+// ENOTSUP a file system without access lists.
+fn acl_verdict(n: i64, e: i32) -> i64 {
+    if n < 0 { return if e == 61 || e == 95 { aukio::detail_OWN_PRIVATE } else { aukio::detail_OWN_UNKNOWN }; }
     return aukio::detail_posix_acl(xattr_buf[..n], geteuid());
 }
 
