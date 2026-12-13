@@ -518,11 +518,13 @@ def system_folders(tool):
     if WINDOWS:
         drive = os.environ.get("SystemDrive", "C:") + "\\"
         root = os.environ.get("SystemRoot", "C:\\Windows")
+        # `C:\Windows\Temp` is checked below: the runner's image gives Users full control of it, and an elevated
+        # administrator owns it through the Administrators group.
         want = [
-            (drive, SS, True), (os.path.join(drive, "Users"), S, None), (os.environ["USERPROFILE"], None, None),
-            (os.environ["TEMP"], P, None), (os.environ["LOCALAPPDATA"], P, None),
-            (os.environ.get("ProgramData", drive + "ProgramData"), SS, True), (os.path.join(root, "Temp"), SS, True),
-            (root, S, None),
+            (drive, SS, True), (os.path.join(drive, "Users"), S, False), (os.environ["USERPROFILE"], None, False),
+            (os.environ["TEMP"], P, False), (os.environ["LOCALAPPDATA"], P, False),
+            (os.environ.get("ProgramData", drive + "ProgramData"), SS, True), (os.path.join(root, "Temp"), None, None),
+            (root, S, False),
         ]
     elif sys.platform == "darwin":
         want = [
@@ -546,6 +548,13 @@ def system_folders(tool):
         got = owner_line(tool, os.environ["USERPROFILE"])
         if isinstance(got, str) or got[:2] not in (P, S):
             wrong.append((os.environ["USERPROFILE"], got))
+        # Windows\Temp: someone else may write to it, whoever owns it; with Users' full control it is not sticky.
+        temp = os.path.join(root, "Temp")
+        got = owner_line(tool, temp)
+        listed = subprocess.run(["icacls", temp], capture_output=True, text=True).stdout
+        full = any(l.strip().endswith("BUILTIN\\Users:(F)") for l in listed.splitlines())
+        if isinstance(got, str) or got[:2] not in (("Folder", "Shared"), SS) or (full and got[2]):
+            wrong.append((temp, got))
         for path in (drive, os.path.join(root, "Temp")):
             listed = subprocess.run(["icacls", path], capture_output=True, text=True).stdout
             print(f"fs: icacls {path}:\n{listed}")
