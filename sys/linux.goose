@@ -1261,6 +1261,8 @@ fn stat_u32(off: i64) -> u32 { var v: u32 = 0; for i in 4 { v = v | ((stat_buf[o
 fn stat_u64(off: i64) -> u64 { var v: u64 = 0; for i in 8 { v = v | ((stat_buf[off + i] as u64) << (8 * i)); } return v; }
 fn stat_mode() -> u32 { return stat_u32(if fs_x86() { 24 } else { 16 }); }
 fn stat_uid() -> u32 { return stat_u32(if fs_x86() { 28 } else { 24 }); }
+// `st_nlink`: 64 bits at 16 on x86-64, 32 bits at 20 on arm64.
+fn stat_nlink() -> u64 { return if fs_x86() { stat_u64(16) } else { stat_u32(20) }; }
 // `st_dev` and `st_ino` lead the structure on both machines.
 fn stat_dev() -> u64 { return stat_u64(0); }
 fn stat_ino() -> u64 { return stat_u64(8); }
@@ -1334,13 +1336,9 @@ fn fs_kind(path: const u8[:]) -> i64 {
     return kind_of(stat_mode());
 }
 
-// Creates one folder at `path` with mode exactly 0700: 0, the system's code (positive) when something was already
-// there, or the failure. `mkdir(path, 0700)` can only be narrowed by the umask, never widened, and the umask is never
-// changed. The folder is then opened with O_PATH | O_NOFOLLOW (which needs no permission on it, so a umask that took
-// the owner's own bits does not stop it), checked to be a folder of the effective user's, and, when its mode is not
-// exactly 0700, given 0700 through that descriptor's own entry in /proc/self/fd, which names the folder just checked
-// and never a path that could have changed. Without /proc that last step fails and the folder stays with its narrower
-// mode.
+// Creates one folder at `path` and checks it (`fs_private_check`): 0, the system's code (positive) when something was
+// already there, or the failure. `mkdir(path, 0700)` can only be narrowed by the umask, never widened, and the umask
+// is never changed.
 fn fs_private_dir(path: const u8[:]) -> i64 {
     if !cstr(path) { return failure(36); }
     if mkdir(name_buf[0], 448) < 0 {
@@ -1348,14 +1346,56 @@ fn fs_private_dir(path: const u8[:]) -> i64 {
         if e == 17 { return 17; }
         return failure(e);
     }
+    return fs_private_check(path);
+}
+
+// Whether open folder `fd` lists nothing but `.` and `..`, reading no further than its first name.
+fn listed_empty(fd: i64) -> bool {
+    var names:  u8[>..]  = [];
+    var bounds: i64[>..] = [];
+    loop {
+        let l = fs_list(fd, false, names, bounds);
+        if l < 0 || bounds.len > 0 { return false; }
+        if l == 0 { return true; }
+    }
+}
+
+// Checks that what is at `path` now is the folder `fs_private_dir` just made, and gives it mode 0700: a folder (not a
+// link: O_PATH | O_NOFOLLOW, which needs no permission on it), owned by the effective user, with at most two links
+// and an empty listing (read through a descriptor of that very folder), so a folder of the user's that someone swapped
+// in after the `mkdir`, with content, is refused (EPERM for another owner or kind, ENOTEMPTY for content). When the
+// mode is not exactly 0700 it is set through the descriptor's own entry in /proc/self/fd, which names the folder just
+// checked and never a path that could have changed; if the folder then turns out not to be empty, its old mode is put
+// back. Without /proc, a folder whose mode the umask narrowed fails and stays narrower. 0 or the failure.
+fn fs_private_check(path: const u8[:]) -> i64 {
+    if !cstr(path) { return failure(36); }
     // O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC.
     let fd = fs_open(name_buf[0], 2097152 | o_directory() | o_nofollow() | 524288, 0);
     if fd < 0 { return failure(errno()); }
     var r = stat_fd(fd);
     if r == 0 && (kind_of(stat_mode()) != 2 || stat_uid() != geteuid()) { r = failure(1); }
-    if r == 0 && stat_mode() & 4095 != 448 {
+    if r == 0 && stat_nlink() > 2 { r = failure(39); }
+    let old = stat_mode() & 4095;
+    var changed = false;
+    if r == 0 && old != 448 {
         cstr_number("/proc/self/fd/", fd);
-        if chmod(name_buf[0], 448) < 0 { r = failure(errno()); }
+        if chmod(name_buf[0], 448) < 0 { r = failure(errno()); } else { changed = true; }
+    }
+    if r == 0 {
+        // A readable descriptor of the same folder: "." relative to the O_PATH one.
+        name_buf[0] = '.';
+        name_buf[1] = 0;
+        let d = fs_openat(fd, name_buf[0], o_directory() | 524288, 0);
+        if d < 0 {
+            r = failure(errno());
+        } else {
+            if !listed_empty(d) { r = failure(39); }
+            close(d);
+        }
+        if r != 0 && changed {
+            cstr_number("/proc/self/fd/", fd);
+            chmod(name_buf[0], old);
+        }
     }
     close(fd);
     return r;

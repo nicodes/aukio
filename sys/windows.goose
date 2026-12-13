@@ -1241,8 +1241,8 @@ fn fs_kind(path: const u8[:]) -> i64 {
     return 1;
 }
 
-// Creates one folder with the owner-only access list: 0, the system's code (positive) when something was already
-// there, or the failure.
+// Creates one folder with the owner-only access list and checks it (`fs_private_check`): 0, the system's code
+// (positive) when something was already there, or the failure.
 fn fs_private_dir(path: const u8[:]) -> i64 {
     var sd: u64 = 0;
     let sa = private_attrs(true, sd);
@@ -1258,6 +1258,45 @@ fn fs_private_dir(path: const u8[:]) -> i64 {
     heap_free(w);
     heap_free(sa);
     LocalFree(sd);
+    if r != 0 { return r; }
+    return fs_private_check(path);
+}
+
+// Checks that what is at `path` now is a folder (not a reparse point) with an empty listing, so a folder of the
+// user's that someone swapped in after `CreateDirectoryW`, with content, is refused (ERROR_DIRECTORY for something
+// else, ERROR_DIR_NOT_EMPTY for content). The access list is the one the folder was created with and is not
+// checked again. 0 or the failure.
+fn fs_private_check(path: const u8[:]) -> i64 {
+    let w = long_path(path);
+    if w == 0 { return failure(GetLastError() as i32); }
+    // FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, share all, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS |
+    // FILE_FLAG_OPEN_REPARSE_POINT.
+    let h = CreateFileW(w, 1 | 128 | 1048576, 7, 0, 3, 33554432 | 2097152, 0);
+    let e = GetLastError();
+    heap_free(w);
+    if h == 18446744073709551615 { return failure(e as i32); }
+    let a = handle_attrs(h);
+    var r: i64 = 0;
+    if a == 4294967295 || a & FILE_ATTRIBUTE_REPARSE != 0 || a & FILE_ATTRIBUTE_DIRECTORY == 0 { r = failure(267); }
+    if r == 0 {
+        var names:  u8[>..]  = [];
+        var bounds: i64[>..] = [];
+        var restart = true;
+        loop {
+            let l = fs_list(h as i64, restart, names, bounds);
+            restart = false;
+            if l < 0 {
+                r = l;
+                break;
+            }
+            if bounds.len > 0 {
+                r = failure(145);
+                break;
+            }
+            if l == 0 { break; }
+        }
+    }
+    CloseHandle(h);
     return r;
 }
 

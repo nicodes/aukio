@@ -212,6 +212,7 @@ def run(tool, base):
     (base / "a file").write_text("x")
     assert tool("private", base / "a file").startswith("private: false true ")
     print("ok fs: create_private_dir")
+    swapped_private(tool, base)
 
     # Removal: links planted at every depth, a root that is itself a link, odd names.
     for depth in (1, 3, 6):
@@ -301,6 +302,7 @@ def run(tool, base):
     assert end == "TreeEnd.EntryLimit" and 0 < gone <= 100 and os.path.isdir(wide), (end, gone)
     line = tool("until-done", wide, 700)
     assert line == f"until-done: TreeEnd.Done {5001 - gone} true", f"incremental removal after {gone}: {line}"
+    progress(tool, base)
     deep_levels = 120 if sys.platform == "darwin" else 300
     deep = fresh(base, "deep")
     here = deep
@@ -332,6 +334,68 @@ def run(tool, base):
     race(tool, base)
 
 
+def swapped_private(tool, base):
+    """A folder of the user's swapped in between create_private_dir's mkdir and its check must be refused. Simulated in
+    one process with the check itself (`private-check`) on folders put there beforehand: a real race cannot tell which
+    folder the call checked from the one found afterwards."""
+    full = fresh(base, "swapped in")
+    Path(long(full / "inner")).mkdir(parents=True)
+    Path(long(full / "data")).write_text("the user's")
+    files = fresh(base, "swapped in, files only")
+    Path(long(files)).mkdir()
+    Path(long(files / "data")).write_text("the user's")
+    if not WINDOWS:
+        os.chmod(full, 0o755)
+        os.chmod(files, 0o750)
+    for folder, mode in ((full, 0o755), (files, 0o750)):
+        line = tool("private-check", folder)
+        assert line != "private-check: Err.Ok", f"a non-empty folder passed as newly made: {line}"
+        assert sorted(os.listdir(long(folder))) in (["data", "inner"], ["data"])
+        if not WINDOWS:
+            assert stat.S_IMODE(os.stat(folder).st_mode) == mode, "the swapped-in folder's mode changed"
+    if not WINDOWS:
+        # A umask that took the owner's bits: the folder is opened only after a chmod, which must be undone.
+        closed = fresh(base, "swapped in, closed")
+        closed.mkdir()
+        (closed / "data").write_text("the user's")
+        os.chmod(closed, 0o000)
+        try:
+            line = tool("private-check", closed)
+            assert line != "private-check: Err.Ok", line
+            assert stat.S_IMODE(os.stat(closed).st_mode) == 0o000, oct(os.stat(closed).st_mode)
+        finally:
+            os.chmod(closed, 0o755)
+    empty = fresh(base, "empty already")
+    Path(long(empty)).mkdir()
+    assert tool("private-check", empty) == "private-check: Err.Ok"
+    if not WINDOWS:
+        assert stat.S_IMODE(os.stat(empty).st_mode) == 0o700
+    print("ok fs: create_private_dir's check refuses a swapped-in folder with content and leaves its mode (simulated "
+          "in one process)")
+
+
+def progress(tool, base):
+    """Every call that stops at the entry limit removes something, however deep the first entry is, so calling until
+    Done always ends: the reviewer's tree (a folder of 300 files beside a three-deep chain) and a 60-deep chain, with
+    limits of 1, 2 and 3, finish in exactly ceil(entries / limit) calls."""
+    for limit in (1, 2, 3):
+        tree = fresh(base, "progress tree")
+        Path(long(tree / "d" / "s" / "t" / "u")).mkdir(parents=True)
+        for k in range(300):
+            open(long(tree / "d" / f"f{k}"), "w").close()
+        chain = fresh(base, "progress chain")
+        here = chain
+        for k in range(60):
+            here = here / "c"
+        Path(long(here)).mkdir(parents=True)
+        for root, entries in ((tree, 305), (chain, 61)):
+            line = tool("progress", root, limit, 2 * entries)
+            calls = -(-entries // limit)
+            assert line == f"progress: TreeEnd.Done {calls} {entries} 0", f"limit {limit}, {entries} entries: {line}"
+            assert not os.path.lexists(long(root))
+    print("ok fs: every call that stops at the entry limit makes progress (limits 1 to 3, 305 and 61 entries)")
+
+
 def timed(tool, *args):
     """Runs the tool once: its output, wall time and peak resident memory in bytes (None where it cannot be read)."""
     started = time.perf_counter()
@@ -360,7 +424,7 @@ def bounded(tool, base):
     _, idle, idle_peak = timed(tool, "kind", huge)
     one, t1, peak1 = timed(tool, "remove-repeat", huge, 5, 1)
     many, t201, peak201 = timed(tool, "remove-repeat", huge, 5, 201)
-    assert one == "remove-repeat: TreeEnd.EntryLimit 4" and many == "remove-repeat: TreeEnd.EntryLimit 804", (one, many)
+    assert one == "remove-repeat: TreeEnd.EntryLimit 5" and many == "remove-repeat: TreeEnd.EntryLimit 1005", (one, many)
     per_call = (t201 - t1) / 200
     assert per_call < 0.005, f"a call with max_entries 5 on {count} entries took {per_call * 1000:.1f} ms"
     grew = None

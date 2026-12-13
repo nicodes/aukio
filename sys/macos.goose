@@ -1031,6 +1031,7 @@ fn reap_orphans() {
 // id (64 bits) at 16. The mount attributes: ATTR_CMN_DEVID and ATTR_DIR_MOUNTSTATUS (4): device at 4, status at 8.
 var attr_info:  u8[24]   = [0; 24];
 var attr_mount: u8[24]   = [0; 24];
+var attr_mode:  u8[24]   = [0; 24];
 var attr_names: u8[24]   = [0; 24];
 var attr_buf:   u8[64]   = [0; 64];
 var name_buf:   u8[1025] = [0; 1025];
@@ -1113,12 +1114,9 @@ fn fs_kind(path: const u8[:]) -> i64 {
     return kind_of(attr_type());
 }
 
-// Creates one folder at `path` with mode exactly 0700: 0, the system's code (positive) when something was already
-// there, or the failure. `mkdir(path, 0700)` can only be narrowed by the umask, never widened, and the umask is never
-// changed. The folder is then opened without following a link, checked to be a folder of the effective user's, and
-// given 0700 through that descriptor. When the umask took the owner's own read or search bit, the folder cannot be
-// opened yet: it is then checked by path, not following a link, given 0700 with `fchmodat(AT_SYMLINK_NOFOLLOW)` (which
-// changes a link itself, never its target), and opened and checked again.
+// Creates one folder at `path` and checks it (`fs_private_check`): 0, the system's code (positive) when something was
+// already there, or the failure. `mkdir(path, 0700)` can only be narrowed by the umask, never widened, and the umask
+// is never changed.
 fn fs_private_dir(path: const u8[:]) -> i64 {
     if !cstr(path) { return failure(63); }
     if mkdir(name_buf[0], 448) < 0 {
@@ -1126,9 +1124,42 @@ fn fs_private_dir(path: const u8[:]) -> i64 {
         if e == 17 { return 17; }
         return failure(e);
     }
+    return fs_private_check(path);
+}
+
+// The permission bits of entry `name_buf` of `AT_FDCWD`, not following a link (ATTR_CMN_ACCESSMASK), or -1.
+fn mode_at() -> i64 {
+    attr_list(attr_mode, 131072, 0);
+    if getattrlistat(AT_FDCWD, name_buf[0], attr_mode, attr_buf, 64, 1) < 0 { return -1; }
+    return attr_u32(4) & 4095;
+}
+
+// Whether open folder `fd` lists nothing (getattrlistbulk never lists `.` and `..`), reading no further than its
+// first name.
+fn listed_empty(fd: i32) -> bool {
+    var names:  u8[>..]  = [];
+    var bounds: i64[>..] = [];
+    loop {
+        let l = fs_list(fd, false, names, bounds);
+        if l < 0 || bounds.len > 0 { return false; }
+        if l == 0 { return true; }
+    }
+}
+
+// Checks that what is at `path` now is the folder `fs_private_dir` just made, and gives it mode 0700: opened without
+// following a link, a folder owned by the effective user, with an empty listing, so a folder of the user's that someone
+// swapped in after the `mkdir`, with content, is refused (EPERM for another owner or kind, ENOTEMPTY for content). When
+// the umask took the owner's own read or search bit, the folder cannot be opened yet: it is then checked by path, not
+// following a link, given 0700 with `fchmodat(AT_SYMLINK_NOFOLLOW)` (which changes a link itself, never its target),
+// and opened and checked again; if it then turns out not to be empty, its old mode is put back. 0 or the failure.
+fn fs_private_check(path: const u8[:]) -> i64 {
+    if !cstr(path) { return failure(63); }
     var fd = open_dir(AT_FDCWD);
+    var old: i64 = -1;
     if fd < 0 && errno() == 13 {
         if info_at(AT_FDCWD) != 0 || kind_of(attr_type()) != 2 || attr_uid() != geteuid() { return failure(1); }
+        old = mode_at();
+        if old < 0 { return failure(errno()); }
         // AT_SYMLINK_NOFOLLOW.
         if fchmodat(AT_FDCWD, name_buf[0], 448, 32) < 0 { return failure(errno()); }
         fd = open_dir(AT_FDCWD);
@@ -1136,7 +1167,12 @@ fn fs_private_dir(path: const u8[:]) -> i64 {
     if fd < 0 { return failure(errno()); }
     var r = info_fd(fd);
     if r == 0 && (kind_of(attr_type()) != 2 || attr_uid() != geteuid()) { r = failure(1); }
-    if r == 0 && fchmod(fd, 448) < 0 { r = failure(errno()); }
+    if r == 0 && !listed_empty(fd) { r = failure(66); }
+    if r == 0 {
+        if fchmod(fd, 448) < 0 { r = failure(errno()); }
+    } else if old >= 0 {
+        fchmod(fd, old as! u16);
+    }
     close(fd);
     return r;
 }

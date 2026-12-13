@@ -147,6 +147,15 @@ fn aukio::create_private_dir(path: const u8[:]) -> aukio::Created {
     return aukio::Created { aukio_sys::err_of((-1000 - r) as i32), false };
 }
 
+// The check `aukio::create_private_dir` makes right after creating its folder, on whatever is at `path` now: for tests,
+// which use it on a folder put there beforehand to stand in for one swapped in after the `mkdir`.
+fn aukio::detail_private_check(path: const u8[:]) -> aukio::Err {
+    if !detail_fs_path_ok(path) { return aukio::Err.Invalid; }
+    if !aukio_sys::fs_ready() { return aukio::Err.Unsupported; }
+    let r = aukio_sys::fs_private_check(path);
+    return if r == 0 { aukio::Err.Ok } else { detail_fs_err(r) };
+}
+
 // Opens or creates the lock file at `path` and takes an exclusive lock on it without waiting: `Err.Again` when another
 // open of it holds the lock (in this process too). A link at the path is never followed (`Err.Os`), a path that is not
 // a regular file is refused (`Err.Invalid`), and on Linux and macOS so is a file another user owns
@@ -313,13 +322,17 @@ fn detail_fs_reset(parent: i64) {
 //
 // It removes what the calling user may remove and goes on past what it may not (counted in `failed`, the first
 // reported with its relative path in `failure`); the folders above such an entry stay. `limits` bound the work: it
-// stops after looking at `max_entries` entries with `TreeEnd.EntryLimit` (call it again to continue: what is gone costs
-// nothing the next time), and leaves folders deeper than `max_depth` with `TreeEnd.DepthLimit`. Folders are read a
-// bounded chunk at a time (at most 4 KiB of names, about 170 entries, per read), so one call does at most
-// `max_entries` entry operations and about `max_entries` folder reads, and holds one descriptor and one chunk (about 8
-// KiB) per open level, whatever the size of a folder. It blocks while it works; in a game loop pass a `max_entries` of
-// a few hundred per frame and call it until it returns `Done` or `Missing`. Entries it could not remove are looked at
-// again by every call: a call that ends with `EntryLimit` having removed nothing makes no progress.
+// stops with `TreeEnd.EntryLimit` once it has dealt with `max_entries` entries (removed, failed, found gone, or left at
+// the depth limit; entering a folder is not counted), and leaves folders deeper than `max_depth` with
+// `TreeEnd.DepthLimit`. So a call that ends with `EntryLimit` has dealt with at least one entry, and in a tree it may
+// remove has removed at least one: calling it again until it returns `Done` or `Missing` always ends. Folders are
+// read a bounded chunk at a time (at most 4 KiB of names, about 170 entries, per read), so one call does at most
+// `max_entries` removals plus one folder removal per level it leaves, opens at most `max_entries + max_depth`
+// folders, makes about that many folder reads, and holds one descriptor and one chunk (about 8 KiB) per open level,
+// whatever the size of a folder. It blocks while it works; in a game loop pass a `max_entries` of a few hundred per
+// frame and call it until it returns `Done` or `Missing`. Entries it could not remove are dealt with again by every
+// call: when a call ends with `EntryLimit` having removed nothing, only such entries filled its limit; raise the limit
+// or stop.
 fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[:]) -> aukio::Removed {
     var r = aukio::Removed { aukio::TreeEnd.Done, 0, 0, aukio::Err.Ok, 0 };
     if !detail_fs_path_ok(path) || limits.max_entries < 1 || limits.max_depth < 0 || limits.max_depth > 1024 {
@@ -341,16 +354,18 @@ fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[
         detail_fs_reset(parent);
         return r;
     }
-    var seen:   i64  = 0;
-    var deep:   bool = false;
-    var capped: bool = false;
+    // What the limit counts: every entry removed, failed, found gone, or left at the depth limit, and every folder
+    // removed. Entering a folder is free, so a call that stops at the limit has always dealt with at least one entry,
+    // however deep the first one is; the descent is bounded by `max_depth` instead.
+    var charged: i64  = 0;
+    var deep:    bool = false;
+    var capped:  bool = false;
     // Every folder entered must be on the root's parent's mount.
     let device = aukio_sys::fs_device(parent);
     // The root itself: a folder to walk, or an entry to remove. An entry that turns into a folder while it is being
     // removed is looked at again, a few times at most.
     var tries = 0;
     loop {
-        seen += 1;
         tries += 1;
         let h = aukio_sys::fs_enter(parent, detail_fs_cur, device);
         if h >= 0 {
@@ -389,7 +404,7 @@ fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[
         if lv.next >= lv.last {
             if !lv.ended {
                 // The chunk is used up: read the next one, unless the limit is already reached.
-                if seen >= limits.max_entries {
+                if charged >= limits.max_entries {
                     capped = true;
                     break;
                 }
@@ -415,6 +430,7 @@ fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[
             if lv.keeps {
                 aukio_sys::fs_close(lv.dir);
             } else {
+                charged += 1;
                 let d = aukio_sys::fs_rmdir(up, detail_fs_cur, lv.dir);
                 if d == 0 {
                     r.removed += 1;
@@ -427,14 +443,15 @@ fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[
             if top > 0 && stays { detail_fs_levels[top - 1].keeps = true; }
             continue;
         }
-        if seen >= limits.max_entries {
+        if charged >= limits.max_entries {
             capped = true;
             break;
         }
-        seen += 1;
         detail_fs_levels[top].next = lv.next + 1;
         detail_fs_take(lv.next);
         let h = aukio_sys::fs_enter(lv.dir, detail_fs_cur, device);
+        // Entering a folder is not charged; anything else done with this entry is.
+        if h < 0 || top + 1 > limits.max_depth { charged += 1; }
         if h >= 0 {
             if top + 1 > limits.max_depth {
                 aukio_sys::fs_close(h);
@@ -451,7 +468,8 @@ fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[
             if u == 0 {
                 r.removed += 1;
             } else if u == detail_FS_IS_FOLDER {
-                // It became a folder after it was opened: look at it again (it counts as another entry).
+                // It became a folder after it was opened: look at it again (charged again, so a swap back and forth
+                // cannot keep the call going).
                 detail_fs_levels[top].next = lv.next;
             } else if u != detail_FS_GONE {
                 detail_fs_fail(r, detail_fs_err(u), detail_fs_cur, failure);

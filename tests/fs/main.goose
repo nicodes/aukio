@@ -7,6 +7,8 @@
 //     goose run tests/fs/main.goose -- remove <path> <max entries> <max depth>
 //     goose run tests/fs/main.goose -- remove-repeat <path> <max entries> <calls>
 //     goose run tests/fs/main.goose -- until-done <path> <entries per call>
+//     goose run tests/fs/main.goose -- progress <path> <entries per call> <most calls>
+//     goose run tests/fs/main.goose -- private-check <path>
 //     goose run tests/fs/main.goose -- trylock <path>
 //     goose run tests/fs/main.goose -- twice <path>
 //     goose run tests/fs/main.goose -- hold <path> <milliseconds>
@@ -214,6 +216,24 @@ fn main() {
                 break;
             }
         }
+    } else if cmd == "progress" {
+        // Every call that stops at the entry limit must have removed something, or a loop calling it never ends.
+        var calls = 0;
+        var total = 0;
+        var stalled = 0;
+        var last = aukio::TreeEnd.EntryLimit;
+        while calls < number(a[4]) && last == aukio::TreeEnd.EntryLimit {
+            calls += 1;
+            let r = aukio::remove_tree(path, aukio::TreeLimits { number(a[3]), 64 }, failure);
+            total += r.removed;
+            last = r.end;
+            if r.end == aukio::TreeEnd.EntryLimit && r.removed == 0 { stalled += 1; }
+        }
+        print("progress: ", last, " ", calls, " ", total, " ", stalled);
+    } else if cmd == "private-check" {
+        // The check create_private_dir makes right after its mkdir, on a folder that is already there: what the call
+        // sees when someone swaps one of the user's folders in at that moment.
+        print("private-check: ", aukio::detail_private_check(path));
     } else if cmd == "trylock" {
         var l = aukio::try_lock_file(path);
         print("trylock: ", l.err);
