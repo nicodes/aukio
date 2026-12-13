@@ -15,6 +15,7 @@ import .src.io.sock;
 import .src.sim.net;
 import .src.io.net;
 import .src.io.os;
+import .src.io.fs;
 import .src.core.register;
 import .src.core.tasks;
 import .src.core.leaf;

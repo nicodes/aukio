@@ -1,0 +1,18 @@
+machine 'x86_64': 1
+machine 'aarch64': 2
+machine 'riscv64': 0
+machine 'loongarch64': 0
+machine 'i686': 0
+machine 'i386': 0
+machine 'armv7l': 0
+machine 'aarch64_be': 0
+machine 'ppc64le': 0
+machine 's390x': 0
+machine 'x86_64 ': 0
+machine '': 0
+machine 'arm64': 0
+unlock of no lock: -1 0
+unlock of a lock never taken: -1 0
+remove_locked_file without a lock: Err.Invalid
+empty path: Err.Invalid Err.Invalid Err.Invalid Err.Invalid
+bad limits: Err.Invalid Err.Invalid

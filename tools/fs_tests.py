@@ -1,0 +1,762 @@
+"""The file-system primitives against adversarial trees (3.18), driven through tests/fs/main.goose.
+
+Every scenario builds a tree beside a "victim" folder that must come through untouched: links to it (and to its files,
+the parent, the root, nothing) planted at every depth, the tree's root itself a link, folders swapped for links by a
+second thread while the removal runs, a read-only folder, an unreadable folder, a sticky shared folder holding another
+user's file (where `sudo` works), mount points (a tmpfs and bind mounts on Linux, with `sudo` or in a user namespace;
+devfs on macOS with `sudo`), very deep and very wide trees, odd names (spaces, non-ASCII; reserved names, trailing dots
+and spaces and long paths on Windows), limits hit midway, and the cost of a small call on a 200,000-entry folder. The
+locks: two in one process, a holder in another process, a holder killed with SIGKILL (TerminateProcess on Windows), a
+child spawned by the holder that must not keep the lock, stale copies of released locks (with a lock and a pipe reusing
+the descriptor), another user's lock file, a device at the lock path, a lock file replaced while held, and a starter
+racing two sweepers through thousands of rounds of the stale-folder recipe. Called by `tools/run_tests.py
+integration`.
+"""
+
+import hashlib
+import os
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+WINDOWS = os.name == "nt"
+PROGRAM = "tests/fs/main.goose"
+
+
+class Tool:
+    """Runs tests/fs/main.goose: the native build when there is one, else `goose run`."""
+
+    def __init__(self, root, goose, env, native, stage):
+        self.root, self.goose, self.env = root, goose, env
+        self.command = [goose, "run", "--debug", PROGRAM, "--"]
+        if native:
+            binary = os.path.join(stage, "fs" + (".exe" if WINDOWS else ""))
+            built = subprocess.run([goose, "build", "--debug", PROGRAM, "-o", binary], cwd=root, env=env,
+                                   capture_output=True, text=True, timeout=600)
+            if built.returncode != 0:
+                raise AssertionError(f"{PROGRAM} did not build\n{built.stdout}{built.stderr}")
+            self.command = [binary]
+
+    def popen(self, *args, **kwargs):
+        return subprocess.Popen([*self.command, *[str(a) for a in args]], cwd=self.root, env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", **kwargs)
+
+    def __call__(self, *args, timeout=300):
+        done = subprocess.run([*self.command, *[str(a) for a in args]], cwd=self.root, env=self.env,
+                              capture_output=True, text=True, encoding="utf-8", timeout=timeout)
+        if done.returncode != 0:
+            raise AssertionError(f"fs {' '.join(map(str, args))} exited {done.returncode}\n{done.stdout}{done.stderr}")
+        return done.stdout.strip()
+
+
+def long(path):
+    """A path Windows takes whatever its length and name (`\\\\?\\`); unchanged elsewhere. Not through `abspath` on
+    Windows: that would turn `NUL` into the device and drop trailing dots and spaces."""
+    path = str(path)
+    if not WINDOWS:
+        return os.path.abspath(path)
+    if path.startswith("\\\\?\\"):
+        return path
+    if not os.path.isabs(path):
+        path = os.path.join(os.getcwd(), path)
+    return "\\\\?\\" + path.replace("/", "\\")
+
+
+def snapshot(folder):
+    """Every folder and file under `folder` with a hash of each file, never following a link."""
+    seen = {}
+    for top, dirs, files in os.walk(long(folder), followlinks=False):
+        for name in dirs + files:
+            path = os.path.join(top, name)
+            rel = os.path.relpath(path, long(folder))
+            if os.path.islink(path):
+                seen[rel] = "link"
+            elif os.path.isdir(path):
+                seen[rel] = "dir"
+            else:
+                seen[rel] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    return seen
+
+
+def make_victim(base):
+    victim = base / "victim"
+    (victim / "sub").mkdir(parents=True)
+    (victim / "precious.txt").write_text("keep me")
+    (victim / "sub" / "deep.txt").write_text("keep me too")
+    return victim
+
+
+def link(target, at, folder):
+    """A link at `at` to `target`: a symbolic link, or on Windows a junction where symbolic links are not allowed."""
+    try:
+        os.symlink(target, at, target_is_directory=folder)
+        return True
+    except OSError:
+        if WINDOWS and folder:
+            import _winapi
+            _winapi.CreateJunction(str(target), str(at))
+            return True
+        return False
+
+
+def unlink_any(path):
+    p = long(path)
+    try:
+        if os.path.islink(p) or (WINDOWS and os.path.isdir(p) and _is_junction(p)):
+            if WINDOWS and os.path.isdir(p):
+                os.rmdir(p)
+            else:
+                os.unlink(p)
+        elif os.path.isdir(p):
+            shutil.rmtree(p)
+        elif os.path.lexists(p):
+            os.unlink(p)
+    except OSError:
+        pass
+
+
+def _is_junction(p):
+    return getattr(os.path, "isjunction", lambda _: False)(p)
+
+
+def fresh(base, name):
+    target = base / name
+    if os.path.lexists(long(target)):
+        for top, dirs, files in os.walk(long(target)):
+            for d in dirs:
+                try:
+                    os.chmod(os.path.join(top, d), 0o755)
+                except OSError:
+                    pass
+        unlink_any(target)
+    return target
+
+
+def removed(line):
+    """`remove: <end> <removed> <failed> <err> '<path>' <stopped>` as a tuple, without `stopped`."""
+    head, _, rest = line.partition(" '")
+    parts = head.split(" ")
+    assert parts[0] == "remove:", line
+    where, _, _ = rest.rpartition("' ")
+    return parts[1], int(parts[2]), int(parts[3]), " ".join(parts[4:]), where
+
+
+def stopped(line):
+    """The `stopped` field of a `remove:` line."""
+    return line.rpartition("' ")[2] == "true"
+
+
+def plant_links(folder, victim, depth):
+    """At each level of a chain `folder/d1/d2/...`, links to the victim folder, a victim file, the parent, the root and
+    nothing, plus a file and an empty folder."""
+    here = folder
+    for level in range(depth):
+        here.mkdir(parents=True, exist_ok=True)
+        (here / f"file {level}.txt").write_text("tree")
+        (here / f"empty-{level}").mkdir()
+        link(victim, here / f"to victim {level}", True)
+        link(victim / "precious.txt", here / f"to file {level}", False)
+        link(Path(".."), here / f"to parent {level}", True)
+        link(Path(os.path.abspath(os.sep)), here / f"to root {level}", True)
+        link(here / "nothing here", here / f"dangling {level}", False)
+        here = here / f"d{level + 1}"
+    here.mkdir(parents=True, exist_ok=True)
+
+
+def run(tool, base):
+    victim = make_victim(base)
+    before = snapshot(victim)
+
+    def intact(label):
+        assert snapshot(victim) == before, f"{label}: the victim changed: {snapshot(victim)}"
+
+    # Kinds, never following a final link.
+    kinds = base / "kinds"
+    kinds.mkdir()
+    (kinds / "file").write_text("x")
+    link(victim, kinds / "folder link", True)
+    link(kinds / "nothing", kinds / "dangling", False)
+    want = {
+        kinds: "Folder", kinds / "file": "File", kinds / "folder link": "Link", kinds / "dangling": "Link",
+        kinds / "missing": "Missing", kinds / "file" / "below a file": "Missing",
+    }
+    if not WINDOWS:
+        os.mkfifo(kinds / "fifo")
+        want[kinds / "fifo"] = "Other"
+    for path, kind in want.items():
+        if kind == "Link" and not os.path.lexists(long(path)):
+            continue
+        line = tool("kind", path)
+        assert line == f"kind: Err.Ok PathKind.{kind}", f"kind of {path}: {line}"
+    print("ok fs: path_kind")
+
+    # A private folder: created once, 0700 whatever the umask, never through a link.
+    private = base / "private"
+    old = os.umask(0o777) if not WINDOWS else None
+    try:
+        line = tool("private", private)
+    finally:
+        if old is not None:
+            os.umask(old)
+    assert line == "private: true false Err.Ok", line
+    if not WINDOWS:
+        assert stat.S_IMODE(os.stat(private).st_mode) == 0o700, oct(os.stat(private).st_mode)
+    else:
+        acl = subprocess.run(["icacls", str(private)], capture_output=True, text=True).stdout
+        entries = [l for l in acl.splitlines()[:-2] if ":" in l and "(" in l]
+        assert len(entries) == 1 and "(I)" not in acl, f"the folder's access list is not owner-only:\n{acl}"
+    assert tool("private", private).startswith("private: false true "), "a second create_private_dir succeeded"
+    link(base / "made through a link", base / "private link", True)
+    assert tool("private", base / "private link").startswith("private: false true ")
+    assert not os.path.lexists(long(base / "made through a link")), "create_private_dir created through a link"
+    (base / "a file").write_text("x")
+    assert tool("private", base / "a file").startswith("private: false true ")
+    print("ok fs: create_private_dir")
+    swapped_private(tool, base)
+
+    # Removal: links planted at every depth, a root that is itself a link, odd names.
+    for depth in (1, 3, 6):
+        tree = fresh(base, "tree")
+        plant_links(tree, victim, depth)
+        end, gone, failed, err, where = removed(tool("remove", tree, 100000, 64))
+        assert (end, failed, err) == ("TreeEnd.Done", 0, "Err.Ok"), (depth, end, gone, failed, err, where)
+        assert not os.path.lexists(long(tree)), f"depth {depth}: the tree is still there"
+        intact(f"links at every level, depth {depth}")
+    root_link = fresh(base, "root link")
+    link(victim, root_link, True)
+    assert removed(tool("remove", root_link, 100, 8))[:2] == ("TreeEnd.Done", 1)
+    assert not os.path.lexists(long(root_link))
+    intact("root is a link")
+    file_link = fresh(base, "file link")
+    link(victim / "precious.txt", file_link, False)
+    assert removed(tool("remove", file_link, 100, 8))[:2] == ("TreeEnd.Done", 1)
+    intact("root is a link to a file")
+    dangling = fresh(base, "dangling root")
+    link(base / "nowhere", dangling, False)
+    assert removed(tool("remove", dangling, 100, 8))[:2] == ("TreeEnd.Done", 1)
+    assert removed(tool("remove", base / "never there", 100, 8))[0] == "TreeEnd.Missing"
+    odd = fresh(base, "odd names")
+    names = ["with space", "ünïcödé ✓", "日本語", " leading", "x" * 200]
+    if WINDOWS:
+        names += ["NUL", "CON.txt", "aux", "trailing dot.", "trailing space "]
+    for name in names:
+        Path(long(odd / name)).mkdir(parents=True)
+        Path(long(odd / name / "f")).write_text("x")
+    if WINDOWS:
+        # A path far past MAX_PATH.
+        deep = odd
+        for k in range(12):
+            deep = deep / ("long folder name " + str(k) + "-" * 20)
+        Path(long(deep)).mkdir(parents=True)
+        Path(long(deep / "f.txt")).write_text("x")
+    end, gone, failed, err, where = removed(tool("remove", odd, 100000, 64))
+    assert (end, failed) == ("TreeEnd.Done", 0), (end, gone, failed, err, where)
+    assert not os.path.lexists(long(odd)), "the tree with odd names is still there"
+    print("ok fs: remove_tree with links at every level and odd names")
+
+    # A second thread swaps folders for links to the victim while the removal runs.
+    swaps = 0
+    for round_ in range(25 if WINDOWS else 60):
+        tree = fresh(base, "raced")
+        folders = []
+        for a in range(6):
+            for b in range(4):
+                f = tree / f"a{a}" / f"b{b}"
+                f.mkdir(parents=True)
+                for c in range(10):
+                    (f / f"f{c}").write_text("x")
+                folders.append(f)
+            folders.append(tree / f"a{a}")
+        stop = threading.Event()
+
+        def racer():
+            nonlocal swaps
+            k = 0
+            while not stop.is_set():
+                f = folders[k % len(folders)]
+                k += 1
+                try:
+                    os.rename(long(f), long(f.with_name(f.name + ".moved")))
+                    if link(victim, f, True):
+                        swaps += 1
+                except OSError:
+                    pass
+
+        thread = threading.Thread(target=racer)
+        thread.start()
+        try:
+            tool("remove", tree, 100000, 64)
+        finally:
+            stop.set()
+            thread.join()
+        intact(f"folders swapped for links during the removal, round {round_}")
+        fresh(base, "raced")
+    print(f"ok fs: remove_tree with folders swapped for links during it ({swaps} swaps)")
+
+    # Limits: an entry limit midway, the incremental form, a depth limit, a very deep and a very wide tree.
+    wide = fresh(base, "wide")
+    wide.mkdir()
+    for k in range(5000):
+        (wide / f"f{k}").write_text("")
+    end, gone, failed, err, _ = removed(tool("remove", wide, 100, 64))
+    assert end == "TreeEnd.EntryLimit" and 0 < gone <= 100 and os.path.isdir(wide), (end, gone)
+    line = tool("until-done", wide, 700)
+    assert line == f"until-done: TreeEnd.Done {5001 - gone} true", f"incremental removal after {gone}: {line}"
+    progress(tool, base)
+    deep_levels = 120 if sys.platform == "darwin" else 300
+    deep = fresh(base, "deep")
+    here = deep
+    for k in range(deep_levels):
+        here = here / "d"
+    Path(long(here)).mkdir(parents=True)
+    Path(long(here / "bottom")).write_text("x")
+    end, gone, failed, err, _ = removed(tool("remove", deep, 100000, 10))
+    assert end == "TreeEnd.DepthLimit" and os.path.lexists(long(deep)), (end, gone)
+    end, gone, failed, err, where = removed(tool("remove", deep, 100000, 1024))
+    assert end == "TreeEnd.Done" and not os.path.lexists(long(deep)), (end, gone, failed, err, where[:80])
+    wide = fresh(base, "very wide")
+    wide.mkdir()
+    for k in range(30000):
+        (wide / f"entry number {k}").write_text("")
+    started = time.perf_counter()
+    end, gone, failed, err, _ = removed(tool("remove", wide, 100000, 64))
+    took = time.perf_counter() - started
+    assert (end, gone) == ("TreeEnd.Done", 30001), (end, gone)
+    print(f"ok fs: limits, a {deep_levels}-level tree and 30000 entries in one folder ({took * 1000:.0f} ms with the "
+          f"process start)")
+    bounded(tool, base)
+
+    if not WINDOWS:
+        posix_permissions(tool, base, victim, intact)
+    if sys.platform.startswith("linux"):
+        bind_mounts(tool, base, victim, intact)
+    locks(tool, base, victim, intact)
+    race(tool, base)
+
+
+def swapped_private(tool, base):
+    """A folder of the user's swapped in between create_private_dir's mkdir and its check must be refused. Simulated in
+    one process with the check itself (`private-check`) on folders put there beforehand: a real race cannot tell which
+    folder the call checked from the one found afterwards."""
+    full = fresh(base, "swapped in")
+    Path(long(full / "inner")).mkdir(parents=True)
+    Path(long(full / "data")).write_text("the user's")
+    files = fresh(base, "swapped in, files only")
+    Path(long(files)).mkdir()
+    Path(long(files / "data")).write_text("the user's")
+    if not WINDOWS:
+        os.chmod(full, 0o755)
+        os.chmod(files, 0o750)
+    for folder, mode in ((full, 0o755), (files, 0o750)):
+        line = tool("private-check", folder)
+        assert line != "private-check: Err.Ok", f"a non-empty folder passed as newly made: {line}"
+        assert sorted(os.listdir(long(folder))) in (["data", "inner"], ["data"])
+        if not WINDOWS:
+            assert stat.S_IMODE(os.stat(folder).st_mode) == mode, "the swapped-in folder's mode changed"
+    if not WINDOWS:
+        # A umask that took the owner's bits: the folder is opened only after a chmod, which must be undone.
+        closed = fresh(base, "swapped in, closed")
+        closed.mkdir()
+        (closed / "data").write_text("the user's")
+        os.chmod(closed, 0o000)
+        try:
+            line = tool("private-check", closed)
+            assert line != "private-check: Err.Ok", line
+            assert stat.S_IMODE(os.stat(closed).st_mode) == 0o000, oct(os.stat(closed).st_mode)
+        finally:
+            os.chmod(closed, 0o755)
+    empty = fresh(base, "empty already")
+    Path(long(empty)).mkdir()
+    assert tool("private-check", empty) == "private-check: Err.Ok"
+    if not WINDOWS:
+        assert stat.S_IMODE(os.stat(empty).st_mode) == 0o700
+    print("ok fs: create_private_dir's check refuses a swapped-in folder with content and leaves its mode (simulated "
+          "in one process)")
+
+
+def progress(tool, base):
+    """Every call that stops at the entry limit removes something, however deep the first entry is, so calling until
+    Done always ends: the reviewer's tree (a folder of 300 files beside a three-deep chain) and a 60-deep chain, with
+    limits of 1, 2 and 3, finish in exactly ceil(entries / limit) calls."""
+    for limit in (1, 2, 3):
+        tree = fresh(base, "progress tree")
+        Path(long(tree / "d" / "s" / "t" / "u")).mkdir(parents=True)
+        for k in range(300):
+            open(long(tree / "d" / f"f{k}"), "w").close()
+        chain = fresh(base, "progress chain")
+        here = chain
+        for k in range(60):
+            here = here / "c"
+        Path(long(here)).mkdir(parents=True)
+        for root, entries in ((tree, 305), (chain, 61)):
+            line = tool("progress", root, limit, 64, 2 * entries)
+            calls = -(-entries // limit)
+            assert line == f"progress: TreeEnd.Done {calls} {entries} 0 false 0 Err.Ok", \
+                f"limit {limit}, {entries} entries: {line}"
+            assert not os.path.lexists(long(root))
+    print("ok fs: every call that stops at the entry limit makes progress (limits 1 to 3, 305 and 61 entries)")
+
+    # Entries that can never be removed fill the limit: the loop "call again while EntryLimit" must still end, with the
+    # terminal reason. A 10-deep chain with a file at each level, removed with max_depth 3: every limit from 1 to 12
+    # ends in DepthLimit. Whether the loop removed the four reachable files depends on the listing order (a limit
+    # filled by the folder left at the depth limit ends it, stopped); then, as the guide says, one call with a larger
+    # limit removes them and is not stopped. The fifth level is never touched.
+    for limit in range(1, 13):
+        chain = fresh(base, "depth stall")
+        here = chain
+        for k in range(10):
+            Path(long(here)).mkdir(parents=True, exist_ok=True)
+            open(long(here / "f"), "w").close()
+            here = here / "c"
+        Path(long(here)).mkdir()
+        line = tool("progress", chain, limit, 3, 20)
+        end, calls, total, stalls, held = line.split()[1:6]
+        assert end == "TreeEnd.DepthLimit" and stalls == "0", f"limit {limit}: {line}"
+        assert total == "4" or held == "true", f"limit {limit}: {line}"
+        # Each call meets the folder left at the depth limit once, so it removes at least limit - 1 files.
+        assert int(calls) <= -(-4 // max(limit - 1, 1)) + 1, f"limit {limit}: {line}"
+        last = tool("remove", chain, 1000, 3)
+        assert removed(last)[0] == "TreeEnd.DepthLimit" and removed(last)[1] == 4 - int(total), f"limit {limit}: {last}"
+        assert not stopped(last), f"limit {limit}: {last}"
+        here = chain
+        for k in range(4):
+            assert not os.path.lexists(long(here / "f")), f"limit {limit}: level {k} kept its file"
+            here = here / "c"
+        assert os.path.lexists(long(here / "f")), f"limit {limit}: the level past max_depth was touched"
+    fresh(base, "depth stall")
+    if not WINDOWS and os.geteuid() != 0:
+        # A read-only folder of ten files: nothing can go; every limit ends at once in Failed, stopped below 11.
+        for limit in range(1, 13):
+            tree = fresh(base, "failure stall")
+            (tree / "ro").mkdir(parents=True)
+            for k in range(10):
+                (tree / "ro" / f"f{k}").write_text("x")
+            os.chmod(tree / "ro", 0o555)
+            try:
+                line = tool("progress", tree, limit, 64, 20)
+            finally:
+                os.chmod(tree / "ro", 0o755)
+            parts = line.split()
+            want = ["TreeEnd.Failed", "1", "0", "0", "true" if limit < 11 else "false", str(min(limit, 10)),
+                    "Err.PermissionDenied"]
+            assert parts[1:] == want, f"limit {limit}: {line}"
+            assert len(os.listdir(tree / "ro")) == 10
+        fresh(base, "failure stall")
+        # Unremovable entries ahead of removable ones: a read-only folder with 30 files and one writable folder of ten
+        # removable files. A small limit may be filled by the read-only files first (Failed, stopped, nothing
+        # removed) or reach the writable folder (EntryLimit, something removed); a large limit sees everything and
+        # reports Failed, not stopped, with every removable file gone.
+        tree = fresh(base, "blocked first")
+        (tree / "ro" / "w").mkdir(parents=True)
+        for k in range(30):
+            (tree / "ro" / f"f{k:02d}").write_text("x")
+        for k in range(10):
+            (tree / "ro" / "w" / f"g{k}").write_text("x")
+        os.chmod(tree / "ro", 0o555)
+        try:
+            small = tool("remove", tree, 1, 64)
+            loop = tool("progress", tree, 1, 64, 100)
+            big = tool("remove", tree, 1000, 64)
+        finally:
+            os.chmod(tree / "ro", 0o755)
+        end, gone, failed, err, _ = removed(small)
+        assert stopped(small) and ((end, gone, failed) == ("TreeEnd.Failed", 0, 1) or (end == "TreeEnd.EntryLimit"
+                                                                                       and gone == 1)), small
+        assert loop.split()[1] == "TreeEnd.Failed" and loop.split()[4] == "0" and loop.split()[5] == "true", loop
+        end, gone, failed, err, _ = removed(big)
+        assert (end, failed, stopped(big)) == ("TreeEnd.Failed", 31, False), big
+        assert os.listdir(tree / "ro" / "w") == [] and len(os.listdir(tree / "ro")) == 31
+        fresh(base, "blocked first")
+        print(f"ok fs: unremovable entries end the loop (DepthLimit and Failed with limits 1 to 12); blocked first: "
+              f"limit 1 gave {removed(small)[0]} stopped, limit 1000 Failed not stopped with the rest removed")
+    else:
+        print("ok fs: unremovable entries end the loop (DepthLimit with limits 1 to 12; read-only folder cases need "
+              "POSIX and not root)")
+
+
+def timed(tool, *args):
+    """Runs the tool once: its output, wall time and peak resident memory in bytes (None where it cannot be read)."""
+    started = time.perf_counter()
+    if WINDOWS:
+        out = tool(*args)
+        return out, time.perf_counter() - started, None
+    process = tool.popen(*args)
+    _, status, usage = os.wait4(process.pid, 0)
+    took = time.perf_counter() - started
+    out = process.stdout.read().strip()
+    process.stdout.close()
+    process.stderr.close()
+    process.returncode = os.waitstatus_to_exitcode(status)
+    assert process.returncode == 0, f"fs {args} exited {process.returncode}"
+    peak = usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
+    return out, took, peak
+
+
+def bounded(tool, base):
+    """A call with a small entry limit on a huge folder costs what its limit allows, not what the folder holds."""
+    count = 50000 if WINDOWS else 200000
+    huge = fresh(base, "huge")
+    huge.mkdir()
+    for k in range(count):
+        open(long(huge / f"entry {k:06d}"), "w").close()
+    _, idle, idle_peak = timed(tool, "kind", huge)
+    one, t1, peak1 = timed(tool, "remove-repeat", huge, 5, 1)
+    many, t201, peak201 = timed(tool, "remove-repeat", huge, 5, 201)
+    assert one == "remove-repeat: TreeEnd.EntryLimit 5" and many == "remove-repeat: TreeEnd.EntryLimit 1005", (one, many)
+    per_call = (t201 - t1) / 200
+    assert per_call < 0.005, f"a call with max_entries 5 on {count} entries took {per_call * 1000:.1f} ms"
+    grew = None
+    if peak201 is not None:
+        grew = max(peak1, peak201) - idle_peak
+        assert grew < 4 * 1024 * 1024, f"a call with max_entries 5 on {count} entries grew the peak by {grew} bytes"
+    line = tool("until-done", huge, 20000)
+    assert line.startswith("until-done: TreeEnd.Done "), line
+    memory = "not measured" if grew is None else f"peak {grew / 1024:.0f} KiB over an idle run"
+    print(f"ok fs: max_entries 5 on {count} entries in one folder: {per_call * 1000:.2f} ms a call, {memory}")
+
+
+def posix_permissions(tool, base, victim, intact):
+    # A read-only folder: what is in it stays and is reported; the rest goes; the victim is untouched.
+    if os.geteuid() == 0:
+        print("ok fs: permission checks skipped (running as root)")
+        return
+    tree = fresh(base, "readonly")
+    (tree / "ro").mkdir(parents=True)
+    (tree / "ro" / "stays").write_text("x")
+    link(victim, tree / "ro" / "link stays", True)
+    (tree / "goes").write_text("x")
+    (tree / "closed" / "inner").mkdir(parents=True)
+    os.chmod(tree / "ro", 0o555)
+    os.chmod(tree / "closed", 0o000)
+    try:
+        end, gone, failed, err, where = removed(tool("remove", tree, 1000, 64))
+    finally:
+        os.chmod(tree / "ro", 0o755)
+        os.chmod(tree / "closed", 0o755)
+    assert end == "TreeEnd.Failed" and failed >= 3 and err == "Err.PermissionDenied", (end, gone, failed, err, where)
+    assert where in ("ro/stays", "ro/link stays", "closed"), where
+    assert not (tree / "goes").exists() and (tree / "ro" / "stays").exists() and os.path.islink(tree / "ro" / "link stays")
+    intact("read-only folder")
+    fresh(base, "readonly")
+    print("ok fs: a read-only folder and an unreadable folder are reported and left")
+
+    # A sticky shared folder holding another user's file, and a mount point inside the tree, where sudo works.
+    if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode != 0:
+        print("ok fs: sticky-folder and mount-point checks skipped (no sudo)")
+        return
+    # The shared folder belongs to root, like /tmp: a sticky folder's own owner may remove anything in it.
+    outer = fresh(base, "shared")
+    outer.mkdir()
+    shared = outer / "shared"
+    subprocess.run(["sudo", "-n", "mkdir", "-m", "1777", str(shared)], check=True)
+    (shared / "mine").write_text("x")
+    subprocess.run(["sudo", "-n", "sh", "-c", f"echo x > '{shared}/theirs'"], check=True)
+    end, gone, failed, err, where = removed(tool("remove", outer, 1000, 64))
+    assert (end, failed, err, where) == ("TreeEnd.Failed", 1, "Err.PermissionDenied", "shared/theirs"), (end, failed, err, where)
+    assert not (shared / "mine").exists() and (shared / "theirs").exists()
+    subprocess.run(["sudo", "-n", "rm", "-rf", str(outer)], check=True)
+    print("ok fs: another user's file in a sticky shared folder is reported and left")
+    if sys.platform.startswith("linux"):
+        tree = fresh(base, "mounted")
+        (tree / "mnt").mkdir(parents=True)
+        (tree / "plain").write_text("x")
+        subprocess.run(["sudo", "-n", "mount", "-t", "tmpfs", "-o", f"uid={os.getuid()}", "tmpfs", str(tree / "mnt")],
+                       check=True)
+        try:
+            (tree / "mnt" / "on another device").write_text("keep")
+            end, gone, failed, err, where = removed(tool("remove", tree, 1000, 64))
+            assert (end, err, where) == ("TreeEnd.Failed", "Err.Unsupported", "mnt"), (end, failed, err, where)
+            assert (tree / "mnt" / "on another device").exists() and not (tree / "plain").exists()
+        finally:
+            subprocess.run(["sudo", "-n", "umount", str(tree / "mnt")], check=True)
+        fresh(base, "mounted")
+        print("ok fs: a mount point inside the tree is not entered")
+    elif sys.platform == "darwin":
+        tree = fresh(base, "mounted")
+        (tree / "mnt").mkdir(parents=True)
+        (tree / "plain").write_text("x")
+        if subprocess.run(["sudo", "-n", "mount", "-t", "devfs", "devfs", str(tree / "mnt")],
+                          capture_output=True).returncode != 0:
+            print("ok fs: mount-point check skipped (devfs could not be mounted)")
+            return
+        try:
+            end, gone, failed, err, where = removed(tool("remove", tree, 1000, 64))
+            assert (end, err, where) == ("TreeEnd.Failed", "Err.Unsupported", "mnt"), (end, failed, err, where)
+            assert os.path.exists(tree / "mnt" / "null") and not (tree / "plain").exists()
+        finally:
+            subprocess.run(["sudo", "-n", "umount", str(tree / "mnt")], check=True)
+        fresh(base, "mounted")
+        print("ok fs: a mount point inside the tree is not entered")
+
+
+def bind_mounts(tool, base, victim, intact):
+    """A bind mount of the victim inside the tree, and as the tree's root: never entered, the victim kept. With sudo, or
+    else in a user and mount namespace (`unshare -rm`); skipped, saying so, where neither works."""
+    def mounted(source, target, *args):
+        if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+            subprocess.run(["sudo", "-n", "mount", "--bind", str(source), str(target)], check=True)
+            try:
+                return tool(*args)
+            finally:
+                subprocess.run(["sudo", "-n", "umount", str(target)], check=True)
+        script = 'mount --bind "$1" "$2" && shift 2 && exec "$@"'
+        done = subprocess.run(["unshare", "-rm", "sh", "-c", script, "sh", str(source), str(target), *tool.command,
+                               *[str(a) for a in args]], capture_output=True, text=True, encoding="utf-8")
+        if done.returncode != 0 and "remove:" not in done.stdout:
+            return None
+        return done.stdout.strip()
+
+    tree = fresh(base, "bound")
+    (tree / "sub").mkdir(parents=True)
+    (tree / "plain").write_text("x")
+    line = mounted(victim, tree / "sub", "remove", tree, 1000, 64)
+    if line is None:
+        print("ok fs: bind-mount checks skipped (no sudo and no user namespaces)")
+        return
+    end, gone, failed, err, where = removed(line)
+    assert (end, failed, err, where) == ("TreeEnd.Failed", 1, "Err.Unsupported", "sub"), line
+    assert not (tree / "plain").exists()
+    intact("a bind mount of the victim inside the tree")
+    line = mounted(victim, tree / "sub", "remove", tree / "sub", 1000, 64)
+    end, gone, failed, err, where = removed(line)
+    assert (end, failed, err, where) == ("TreeEnd.Failed", 1, "Err.Unsupported", "sub"), line
+    intact("a bind mount of the victim as the tree's root")
+    fresh(base, "bound")
+    print("ok fs: a bind mount inside the tree, or as its root, is not entered")
+
+
+def locks(tool, base, victim, intact):
+    lock = base / "liveness.lock"
+    assert tool("twice", lock) == "twice: Err.Ok Err.Again\nafter unlock: Err.Ok"
+    if not WINDOWS:
+        assert stat.S_IMODE(os.stat(lock).st_mode) == 0o600, oct(os.stat(lock).st_mode)
+    # Held by another process: taken back once that process is killed outright.
+    holder = tool.popen("hold", lock, 60000)
+    assert holder.stdout.readline().strip() == "hold: Err.Ok"
+    assert tool("trylock", lock) == "trylock: Err.Again"
+    if WINDOWS:
+        holder.kill()
+    else:
+        os.kill(holder.pid, signal.SIGKILL)
+    holder.wait()
+    deadline = time.monotonic() + 10
+    while True:
+        line = tool("trylock", lock)
+        if line == "trylock: Err.Ok" or time.monotonic() > deadline:
+            break
+        time.sleep(0.1)
+    assert line == "trylock: Err.Ok", f"the lock outlived its killed holder: {line}"
+    # A child spawned by the holder does not keep the lock after the holder exits.
+    child = [sys.executable, "-c", "import time; time.sleep(20)"]
+    line = tool("hold-spawn", lock, *child)
+    assert line.startswith("hold-spawn: Err.Ok Err.Ok "), line
+    pid = int(line.split()[-1])
+    try:
+        assert tool("trylock", lock) == "trylock: Err.Ok", "a spawned child kept the lock"
+    finally:
+        try:
+            if WINDOWS:
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+            else:
+                os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    # Never through a link, never a folder; the target is untouched.
+    lock_link = fresh(base, "lock link")
+    if link(victim / "precious.txt", lock_link, False):
+        line = tool("trylock", lock_link)
+        assert line not in ("trylock: Err.Ok", "trylock: Err.Again"), f"a lock was taken through a link: {line}"
+    line = tool("trylock", victim)
+    assert line not in ("trylock: Err.Ok", "trylock: Err.Again"), f"a folder was locked: {line}"
+    intact("locks")
+    print("ok fs: locks in one process, across processes, after SIGKILL, with a spawned child, never through a link")
+
+    # Stale copies of a released lock: ignored, even when the descriptor number now belongs to another lock or a pipe.
+    a, b, c = base / "a.lock", base / "b.lock", base / "c.lock"
+    lines = tool("stale-unlock", a, b).splitlines()
+    head = lines[0].split()
+    assert head[1:3] == ["Err.Ok", "Err.Ok"] and head[4] == "Err.Again" and lines[1] == "after: Err.Ok", lines
+    if not WINDOWS:
+        assert head[3] == "true", f"the second lock did not reuse the descriptor number, so nothing was tested: {lines}"
+    if len(tool.command) == 1:
+        assert tool("stale-pipe", c, tool.command[0]) == "stale-pipe: Err.Ok Err.Ok Err.Ok 'hello'"
+    # Removing a lock file through its lock; a replaced lock file stays.
+    assert tool("locked-remove", base / "d.lock") == \
+        "locked-remove: Err.Ok Err.Ok Err.Invalid PathKind.Missing Err.Ok"
+    held = base / "e.lock"
+    holder = tool.popen("hold-remove", held, 3000)
+    assert holder.stdout.readline().strip() == "hold-remove: Err.Ok"
+    os.replace(long(held), long(base / "e.lock.old"))
+    Path(long(held)).write_text("someone else's")
+    out, err = holder.communicate(timeout=60)
+    assert out.strip() == "removed: Err.NotFound", (out, err)
+    assert Path(long(held)).read_text() == "someone else's", "remove_locked_file removed a file it did not lock"
+    print("ok fs: stale lock copies are ignored; remove_locked_file removes only the file it locked")
+    if not WINDOWS:
+        assert tool("trylock", "/dev/null") == "trylock: Err.Invalid"
+        if os.geteuid() != 0 and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+            theirs = base / "theirs.lock"
+            subprocess.run(["sudo", "-n", "sh", "-c", f"echo x > '{theirs}'; chmod 666 '{theirs}'"], check=True)
+            try:
+                assert tool("trylock", theirs) == "trylock: Err.PermissionDenied"
+            finally:
+                subprocess.run(["sudo", "-n", "rm", "-f", str(theirs)], check=True)
+            print("ok fs: another user's lock file and a device are refused")
+        else:
+            print("ok fs: a device is refused (another user's lock file skipped: no sudo)")
+
+
+def race(tool, base):
+    """The stale-folder recipe under fire: a starter takes locks and makes folders, four alive at a time, checking
+    every round that each live folder and its lock file are there, and abandons the oldest; two sweepers lock whatever
+    lock file they see and remove the folder and then the lock file through the lock. No live folder may ever be
+    removed, and nothing may be left once everyone is done."""
+    rounds = 800 if WINDOWS else 1500 if sys.platform == "darwin" else 3000
+    folder = fresh(base, "race")
+    folder.mkdir()
+    sweepers = [tool.popen("race-sweeper", folder, rounds) for _ in range(2)]
+    try:
+        starter = tool("race-starter", folder, rounds, timeout=1200)
+    finally:
+        (folder / "stop").write_text("")
+        results = [s.communicate(timeout=1200)[0].strip() for s in sweepers]
+    assert starter.endswith(" 0 violations") and "VIOLATION" not in starter, starter
+    for line in results:
+        assert line.startswith("race-sweeper: ") and line.endswith(" 0 ended otherwise"), results
+    left = sorted(os.listdir(long(folder)))
+    assert left == ["stop"], f"the race left {left[:10]}"
+    swept = sum(int(line.split(", ")[1].split()[0]) for line in results)
+    assert swept > 0, f"the sweepers removed nothing, so nothing was tested: {results}"
+    print(f"ok fs: lock race, {starter.split(': ')[1]}; sweepers: {'; '.join(r.split(': ')[1] for r in results)}")
+
+
+def filesystem(root, goose, env, native, artifacts):
+    stage = tempfile.mkdtemp(prefix="aukio-fs-", dir=artifacts)
+    try:
+        tool = Tool(root, goose, env, native, stage)
+        run(tool, Path(stage) / "trees")
+        if native:
+            # The in-process backend too, on the central case: links at every level of a removed tree.
+            base = Path(stage) / "in-process"
+            victim = make_victim(base)
+            before = snapshot(victim)
+            plant_links(base / "tree", victim, 3)
+            interpreted = Tool(root, goose, env, False, stage)
+            assert removed(interpreted("remove", base / "tree", 1000, 64))[0] == "TreeEnd.Done"
+            assert snapshot(victim) == before and not os.path.lexists(long(base / "tree"))
+            print("ok fs: remove_tree on the in-process backend")
+    finally:
+        for top, dirs, files in os.walk(stage):
+            for d in dirs:
+                try:
+                    os.chmod(os.path.join(top, d), 0o755)
+                except OSError:
+                    pass
+        shutil.rmtree(long(stage), ignore_errors=True)
+    print(f"ok {PROGRAM}")

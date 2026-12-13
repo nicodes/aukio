@@ -73,6 +73,27 @@ extern "kernel32" {
     fn FreeEnvironmentStringsW(strings: u64) -> i32;
     fn lstrlenW(s: u64) -> i32;
     fn GetFileAttributesW(name: u64) -> u32;
+    // The file-system primitives (3.18).
+    fn CreateDirectoryW(name: u64, attrs: u64) -> i32;
+    fn GetFileInformationByHandleEx(h: u64, class: u32, buf: u64, n: u32) -> i32;
+    fn SetFileInformationByHandle(h: u64, class: u32, buf: u64, n: u32) -> i32;
+    fn LockFileEx(h: u64, flags: u32, reserved: u32, low: u32, high: u32, overlapped: u64) -> i32;
+    fn LocalFree(p: u64) -> u64;
+}
+extern "advapi32" {
+    fn OpenProcessToken(process: u64, access: u32, token: u64&) -> i32;
+    fn GetTokenInformation(token: u64, class: u32, buf: u64, n: u32, needed: u32&) -> i32;
+    fn ConvertSidToStringSidW(sid: u64, text: u64&) -> i32;
+    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl: u64, revision: u32, sd: u64&, size: u64) -> i32;
+}
+// Opens relative to a folder handle: `NtCreateFile` with `OBJECT_ATTRIBUTES.RootDirectory` (documented in winternl.h).
+extern "ntdll" {
+    fn NtCreateFile(h: u64&, access: u32, attrs: u64, status: u64, size: u64, file_attrs: u32, share: u32, disposition: u32,
+                    options: u32, ea: u64, ea_size: u32) -> i32;
+    fn RtlNtStatusToDosError(status: i32) -> u32;
+    // The NTSTATUS behind the calling thread's last Win32 error: tells STATUS_DELETE_PENDING apart from a refusal,
+    // which both read as ERROR_ACCESS_DENIED.
+    fn RtlGetLastNtStatus() -> i32;
 }
 extern "winmm" {
     fn timeBeginPeriod(ms: u32) -> u32;
@@ -1027,3 +1048,542 @@ fn proc_release(i: i64, reaped: bool) {
 
 // Windows keeps no zombies: nothing to reap.
 fn reap_orphans() {}
+
+// ---- file system (3.18) ----
+//
+// The primitives under `aukio::path_kind`, `aukio::create_private_dir`, `aukio::remove_tree`, `aukio::try_lock_file`
+// and `aukio::remove_locked_file`. Below a removal's root every entry is opened relative to its folder's handle with `NtCreateFile` (`RootDirectory`
+// set, `FILE_OPEN_REPARSE_POINT`), so no path is parsed again and no reparse point (symbolic link, junction, mount
+// point) is ever followed; what to do with an entry is decided from that handle, and it is deleted through the handle
+// (`FileDispositionInfoEx` with POSIX semantics, `FileDispositionInfo` where that is missing). Paths given by the
+// caller are made absolute and prefixed with `\\?\`, so long paths, reserved names (`NUL`, `CON`) and trailing dots
+// and spaces in the last component reach the file system unchanged.
+
+let FILE_ATTRIBUTE_DIRECTORY: u32 = 16;
+let FILE_ATTRIBUTE_REPARSE:   u32 = 1024;
+let FILE_ATTRIBUTE_DEVICE:    u32 = 64;
+// DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, and FILE_LIST_DIRECTORY.
+let ACCESS_ENTRY: u32 = 65536 | 128 | 1048576;
+let ACCESS_LIST:  u32 = 1;
+// FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT.
+let OPEN_ENTRY: u32 = 2097152 | 32 | 16384;
+// The directory-listing buffer, made once: one read returns at most this many bytes of records.
+var listing: u64 = 0;
+let LISTING: i64 = 4096;
+
+// Whether the file-system calls can run here: always on Windows.
+fn fs_ready() -> bool { return true; }
+
+// `text` (UTF-8) as UTF-16 code units, little-endian bytes, appended to `out`.
+fn utf16_bytes(text: const u8[:], out: u8[>..]&) {
+    if text.len == 0 { return; }
+    let n = MultiByteToWideChar(65001, 0, text[0], text.len as i32, 0, 0);
+    let p = heap_alloc((n as i64 + 1) * 2);
+    MultiByteToWideChar(65001, 0, text[0], text.len as i32, p, n);
+    let start = out.len;
+    for k in (n as i64) * 2 { out.push(0); }
+    peek(out[start], p, (n as u64) * 2);
+    heap_free(p);
+}
+
+// UTF-16 bytes as a NUL-terminated string in the heap.
+fn heap_wide(bytes: const u8[:]) -> u64 {
+    let p = heap_alloc(bytes.len + 2);
+    if bytes.len > 0 { poke(p, bytes[0], bytes.len as u64); }
+    return p;
+}
+
+fn is_sep(b: u8) -> bool { return b == '\\' || b == '/'; }
+
+// The absolute `\\?\` form of folder `dir` (UTF-8; empty means the current folder), as UTF-16 bytes with a backslash
+// at the end, appended to `out`: false when it cannot be made.
+fn long_dir(dir: const u8[:], out: u8[>..]&) -> bool {
+    var d: u8[>..] = [];
+    if dir.len == 0 { d.push('.'); } else { d.append(dir); }
+    let w = wide(d);
+    let n = GetFullPathNameW(w, 0, 0, 0);
+    if n == 0 {
+        heap_free(w);
+        return false;
+    }
+    let full = heap_alloc((n as i64 + 1) * 2);
+    let m = GetFullPathNameW(w, n, full, 0);
+    heap_free(w);
+    if m == 0 || m >= n {
+        heap_free(full);
+        return false;
+    }
+    var f: u8[>..] = [];
+    for k in (m as i64) * 2 { f.push(0); }
+    peek(f[0], full, (m as u64) * 2);
+    heap_free(full);
+    // Already `\\?\` or `\\.\`: as it is. UNC (`\\server\share`): `\\?\UNC\server\share`. Else `\\?\` before it.
+    let unc = m >= 2 && f[0] == '\\' && f[2] == '\\';
+    let device = m >= 4 && unc && (f[4] == '?' || f[4] == '.') && f[6] == '\\';
+    if device {
+        out.append(f);
+    } else if unc {
+        utf16_bytes("\\\\?\\UNC", out);
+        out.append(f[2..]);
+    } else {
+        utf16_bytes("\\\\?\\", out);
+        out.append(f);
+    }
+    let l = out.len;
+    if l < 2 || !(out[l - 2] == '\\' && out[l - 1] == 0) {
+        out.push('\\');
+        out.push(0);
+    }
+    return true;
+}
+
+// Splits `path` into its folder and last component (trailing separators ignored): false when there is no last
+// component, or it is `.` or `..`.
+fn split(path: const u8[:], dir: u8[>..]&, base: u8[>..]&) -> bool {
+    var end = path.len;
+    while end > 0 && is_sep(path[end - 1]) { end -= 1; }
+    var cut = end;
+    while cut > 0 && !is_sep(path[cut - 1]) && path[cut - 1] != ':' { cut -= 1; }
+    let b = path[cut..end];
+    if b.len == 0 || (b.len == 1 && b[0] == '.') || (b.len == 2 && b[0] == '.' && b[1] == '.') { return false; }
+    // The folder keeps its separator only when it is a root (`\`, `C:\`) or a drive (`C:`).
+    var d = cut;
+    if d > 0 && is_sep(path[d - 1]) && d > 1 && path[d - 2] != ':' { d -= 1; }
+    dir.append(path[..d]);
+    base.append(b);
+    return true;
+}
+
+// The whole `\\?\` path of `path` in the heap, NUL-terminated, or 0.
+fn long_path(path: const u8[:]) -> u64 {
+    var dir:  u8[>..] = [];
+    var base: u8[>..] = [];
+    var all:  u8[>..] = [];
+    if split(path, dir, base) {
+        if !long_dir(dir, all) { return 0; }
+        utf16_bytes(base, all);
+    } else {
+        if !long_dir(path, all) { return 0; }
+        all.resize(all.len - 2);
+    }
+    return heap_wide(all);
+}
+
+// The protected access list that grants full control to the current user's account only (`D:P(A;<inherit>;FA;;;<user
+// SID>)`), as SECURITY_ATTRIBUTES in the heap with a handle that is not inherited; `sd` gets the descriptor to free
+// with `LocalFree`. 0 when it cannot be made. `folder` adds inheritance to files and folders created inside.
+fn private_attrs(folder: bool, sd: u64&) -> u64 {
+    var token: u64 = 0;
+    // TOKEN_QUERY.
+    if OpenProcessToken(GetCurrentProcess(), 8, token) == 0 { return 0; }
+    var need: u32 = 0;
+    // TokenUser.
+    GetTokenInformation(token, 1, 0, 0, need);
+    let info = heap_alloc(need as i64 + 16);
+    let ok = GetTokenInformation(token, 1, info, need, need) != 0;
+    CloseHandle(token);
+    var sid_text: u64 = 0;
+    if !ok || ConvertSidToStringSidW(get64(info, 0), sid_text) == 0 {
+        heap_free(info);
+        return 0;
+    }
+    heap_free(info);
+    var sddl: u8[>..] = [];
+    utf16_bytes(if folder { "D:P(A;OICI;FA;;;" } else { "D:P(A;;FA;;;" }, sddl);
+    let units = lstrlenW(sid_text) as i64;
+    let start = sddl.len;
+    for k in units * 2 { sddl.push(0); }
+    peek(sddl[start], sid_text, (units as u64) * 2);
+    LocalFree(sid_text);
+    utf16_bytes(")", sddl);
+    let text = heap_wide(sddl);
+    // SDDL_REVISION_1.
+    let made = ConvertStringSecurityDescriptorToSecurityDescriptorW(text, 1, sd, 0) != 0;
+    heap_free(text);
+    if !made { return 0; }
+    let sa = heap_alloc(24);
+    put32(sa, 0, 24);
+    put64(sa, 8, sd);
+    return sa;
+}
+
+fn get32(p: u64, off: i64) -> u32 {
+    var b: u8[4] = [0; 4];
+    peek(b[0], p + (off as u64), 4);
+    let lo: u32 = b[0];
+    return lo | ((b[1] as u32) << 8) | ((b[2] as u32) << 16) | ((b[3] as u32) << 24);
+}
+
+// The attributes of an open handle (FileAttributeTagInfo), or 0xFFFFFFFF.
+fn handle_attrs(h: u64) -> u32 {
+    let b = heap_alloc(8);
+    var a: u32 = 4294967295;
+    if GetFileInformationByHandleEx(h, 9, b, 8) != 0 { a = get32(b, 0); }
+    heap_free(b);
+    return a;
+}
+
+// The kind of what is at `path`, not following a final reparse point: 0 nothing (file or path not found), 1 to 4 as
+// `kind_of`, or the failure.
+fn fs_kind(path: const u8[:]) -> i64 {
+    let w = long_path(path);
+    if w == 0 { return failure(GetLastError() as i32); }
+    let a = GetFileAttributesW(w);
+    let e = GetLastError();
+    heap_free(w);
+    if a == 4294967295 {
+        if e == 2 || e == 3 { return 0; }
+        return failure(e as i32);
+    }
+    if a & FILE_ATTRIBUTE_REPARSE != 0 { return 3; }
+    if a & FILE_ATTRIBUTE_DIRECTORY != 0 { return 2; }
+    if a & FILE_ATTRIBUTE_DEVICE != 0 { return 4; }
+    return 1;
+}
+
+// Creates one folder with the owner-only access list and checks it (`fs_private_check`): 0, the system's code
+// (positive) when something was already there, or the failure.
+fn fs_private_dir(path: const u8[:]) -> i64 {
+    var sd: u64 = 0;
+    let sa = private_attrs(true, sd);
+    if sa == 0 { return failure(GetLastError() as i32); }
+    let w = long_path(path);
+    var r: i64 = 0;
+    if w == 0 {
+        r = failure(GetLastError() as i32);
+    } else if CreateDirectoryW(w, sa) == 0 {
+        let e = GetLastError();
+        r = if e == 183 || e == 80 { e } else { failure(e as i32) };
+    }
+    heap_free(w);
+    heap_free(sa);
+    LocalFree(sd);
+    if r != 0 { return r; }
+    return fs_private_check(path);
+}
+
+// Checks that what is at `path` now is a folder (not a reparse point) with an empty listing, so a folder of the
+// user's that someone swapped in after `CreateDirectoryW`, with content, is refused (ERROR_DIRECTORY for something
+// else, ERROR_DIR_NOT_EMPTY for content). The access list is the one the folder was created with and is not
+// checked again. 0 or the failure.
+fn fs_private_check(path: const u8[:]) -> i64 {
+    let w = long_path(path);
+    if w == 0 { return failure(GetLastError() as i32); }
+    // FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, share all, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS |
+    // FILE_FLAG_OPEN_REPARSE_POINT.
+    let h = CreateFileW(w, 1 | 128 | 1048576, 7, 0, 3, 33554432 | 2097152, 0);
+    let e = GetLastError();
+    heap_free(w);
+    if h == 18446744073709551615 { return failure(e as i32); }
+    let a = handle_attrs(h);
+    var r: i64 = 0;
+    if a == 4294967295 || a & FILE_ATTRIBUTE_REPARSE != 0 || a & FILE_ATTRIBUTE_DIRECTORY == 0 { r = failure(267); }
+    if r == 0 {
+        var names:  u8[>..]  = [];
+        var bounds: i64[>..] = [];
+        var restart = true;
+        loop {
+            let l = fs_list(h as i64, restart, names, bounds);
+            restart = false;
+            if l < 0 {
+                r = l;
+                break;
+            }
+            if bounds.len > 0 {
+                r = failure(145);
+                break;
+            }
+            if l == 0 { break; }
+        }
+    }
+    CloseHandle(h);
+    return r;
+}
+
+// The volume serial number and 128-bit file id of open handle `h` (FileIdInfo, Windows 8) into `id`: false when they
+// cannot be read.
+fn file_id(h: u64, id: u8[24]&) -> bool {
+    let b = heap_alloc(24);
+    let ok = GetFileInformationByHandleEx(h, 18, b, 24) != 0;
+    if ok { peek(id[0], b, 24); }
+    heap_free(b);
+    return ok;
+}
+
+// Whether the last failed call in this thread failed because the file is being deleted (STATUS_DELETE_PENDING): its
+// name is still there until the handle that is deleting it closes, and opens fail meanwhile.
+fn delete_pending() -> bool { return RtlGetLastNtStatus() == -1073741738; }
+
+// The volume and file id of what `path` names, not following a reparse point there, into `id`: 0, GONE when nothing is
+// there or it is being deleted, or the failure.
+fn path_id(path: const u8[:], id: u8[24]&) -> i64 {
+    let w = long_path(path);
+    if w == 0 { return failure(GetLastError() as i32); }
+    // FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS.
+    let h = CreateFileW(w, 128, 7, 0, 3, 2097152 | 33554432, 0);
+    let e = GetLastError();
+    let pending = h == 18446744073709551615 && delete_pending();
+    heap_free(w);
+    if h == 18446744073709551615 {
+        if e == 2 || e == 3 || pending { return aukio::detail_FS_GONE; }
+        return failure(e as i32);
+    }
+    let ok = file_id(h, id);
+    let e2 = GetLastError();
+    CloseHandle(h);
+    if !ok { return failure(e2 as i32); }
+    return 0;
+}
+
+fn same_id(a: u8[24]&, b: u8[24]&) -> bool {
+    for k in 24 { if a[k] != b[k] { return false; } }
+    return true;
+}
+
+// Opens or creates the lock file (a new one owner-only; a reparse point is opened as itself and refused), locks one
+// byte far past its end with LockFileEx, so its content stays readable, and checks that the path, not following a
+// reparse point, still names that file (volume and file id); if not, it closes it and tries again, eight times at
+// most; a lock file that another process is deleting is waited for the same way. The handle, -1 when another handle
+// holds the lock, NOT_SAME when the path kept changing or stayed in deletion, or the failure. The
+// handle is not inheritable, and has DELETE access so that `fs_lock_remove` can delete the file through it. The file's
+// owner is not checked: on Windows an elevated administrator's files belong to the Administrators group, so the check
+// would refuse the caller's own lock files; keep lock files in a folder only the caller can write.
+fn fs_lock(path: const u8[:]) -> i64 {
+    var mine:  u8[24] = [0; 24];
+    var there: u8[24] = [0; 24];
+    for tries in 8 {
+        var sd: u64 = 0;
+        let sa = private_attrs(false, sd);
+        if sa == 0 { return failure(GetLastError() as i32); }
+        let w = long_path(path);
+        if w == 0 {
+            heap_free(sa);
+            LocalFree(sd);
+            return failure(GetLastError() as i32);
+        }
+        // GENERIC_READ | GENERIC_WRITE | DELETE, share all, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT |
+        // FILE_ATTRIBUTE_NORMAL.
+        let h = CreateFileW(w, 3221225472 | 65536, 7, sa, 4, 2097152 | 128, 0);
+        let e = GetLastError();
+        let pending = h == 18446744073709551615 && e == 5 && delete_pending();
+        heap_free(w);
+        heap_free(sa);
+        LocalFree(sd);
+        if pending {
+            // Another process is deleting the file at this name: its name goes once that handle closes.
+            Sleep(1);
+            continue;
+        }
+        if h == 18446744073709551615 { return failure(e as i32); }
+        let a = handle_attrs(h);
+        if a == 4294967295 || a & (FILE_ATTRIBUTE_REPARSE | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+            CloseHandle(h);
+            return failure(87);
+        }
+        let ov = heap_alloc(32);
+        put32(ov, 8, 4294967294);
+        put32(ov, 12, 2147483647);
+        // LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, one byte.
+        let locked = LockFileEx(h, 3, 0, 1, 0, ov) != 0;
+        let le = GetLastError();
+        heap_free(ov);
+        if !locked {
+            CloseHandle(h);
+            if le == 33 || le == 997 { return -1; }
+            return failure(le as i32);
+        }
+        if file_id(h, mine) && path_id(path, there) == 0 && same_id(mine, there) { return h as i64; }
+        CloseHandle(h);
+    }
+    return aukio::detail_FS_NOT_SAME;
+}
+
+// Deletes the lock file locked as `h` through that handle (POSIX semantics where the file system has them) if `path`,
+// not following a reparse point, still names it: 0, GONE when the path names nothing or something else (left in
+// place), or the failure. `h` stays open: the caller releases it after.
+fn fs_lock_remove(h: i64, path: const u8[:]) -> i64 {
+    var mine:  u8[24] = [0; 24];
+    var there: u8[24] = [0; 24];
+    if !file_id(h as u64, mine) { return failure(GetLastError() as i32); }
+    let r = path_id(path, there);
+    if r != 0 { return r; }
+    if !same_id(mine, there) { return aukio::detail_FS_GONE; }
+    return delete_handle(h as u64);
+}
+
+// Closes a handle of the file-system calls.
+fn fs_close(h: i64) { if h != -1 && h != 0 { CloseHandle(h as u64); } }
+
+// Opens entry `name` (UTF-16 bytes) of folder `dir` relative to its handle: the handle, or the failure as a Windows
+// error code.
+fn nt_open(dir: i64, name: const u8[:], access: u32, options: u32) -> i64 {
+    let text = heap_wide(name);
+    let us = heap_alloc(16);
+    put16(us, 0, name.len as u16);
+    put16(us, 2, name.len as u16);
+    put64(us, 8, text);
+    let oa = heap_alloc(48);
+    put32(oa, 0, 48);
+    put64(oa, 8, dir as u64);
+    put64(oa, 16, us);
+    // OBJ_CASE_INSENSITIVE, as Win32 opens do.
+    put32(oa, 24, 64);
+    let iosb = heap_alloc(16);
+    var h: u64 = 0;
+    // FILE_OPEN, share read, write and delete.
+    let status = NtCreateFile(h, access, oa, iosb, 0, 0, 7, 1, options, 0, 0);
+    heap_free(iosb);
+    heap_free(oa);
+    heap_free(us);
+    heap_free(text);
+    if status < 0 { return failure(RtlNtStatusToDosError(status) as i32); }
+    return h as i64;
+}
+
+fn missing(r: i64) -> bool {
+    let e = -1000 - r;
+    return e == 2 || e == 3;
+}
+
+// Opens the folder that holds the last component of `path` (following reparse points, as any path) into `parent` and puts that
+// component into `name`: 0 or the failure. A path that is only slashes, or whose last component is `.` or `..`, is
+// EINVAL. Trailing slashes are ignored.
+fn fs_root(path: const u8[:], parent: i64&, name: u8[>..]&) -> i64 {
+    var dir:  u8[>..] = [];
+    var base: u8[>..] = [];
+    if !split(path, dir, base) { return failure(87); }
+    var full: u8[>..] = [];
+    if !long_dir(dir, full) { return failure(GetLastError() as i32); }
+    let w = heap_wide(full);
+    // FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS: the folder's
+    // own path is followed, as any path.
+    let h = CreateFileW(w, 1 | 128 | 1048576, 7, 0, 3, 33554432, 0);
+    let e = GetLastError();
+    heap_free(w);
+    if h == 18446744073709551615 { return failure(e as i32); }
+    parent = h as i64;
+    name.clear();
+    utf16_bytes(base, name);
+    return 0;
+}
+
+// Opens entry `name` of folder `dir` as a folder, never following a reparse point: the new handle, NOT_FOLDER (a link, a
+// file or anything else), GONE, OTHER_DEVICE (a folder on another device than `device`), or the failure.
+fn fs_enter(dir: i64, name: const u8[:], device: u64) -> i64 {
+    var h = nt_open(dir, name, ACCESS_ENTRY | ACCESS_LIST, OPEN_ENTRY);
+    if h < 0 && -1000 - h == 5 {
+        // No right to read it: still decide what it is, then refuse to list it if it is a folder.
+        h = nt_open(dir, name, ACCESS_ENTRY, OPEN_ENTRY);
+        if h >= 0 {
+            let a = handle_attrs(h as u64);
+            CloseHandle(h as u64);
+            if a != 4294967295 && a & FILE_ATTRIBUTE_DIRECTORY != 0 && a & FILE_ATTRIBUTE_REPARSE == 0 { return failure(5); }
+            return aukio::detail_FS_NOT_FOLDER;
+        }
+    }
+    if h < 0 {
+        if missing(h) { return aukio::detail_FS_GONE; }
+        return h;
+    }
+    let a = handle_attrs(h as u64);
+    if a == 4294967295 || a & FILE_ATTRIBUTE_REPARSE != 0 || a & FILE_ATTRIBUTE_DIRECTORY == 0 {
+        CloseHandle(h as u64);
+        return aukio::detail_FS_NOT_FOLDER;
+    }
+    return h;
+}
+
+// Every folder is on "the same device": a mount point is a reparse point, which is never entered.
+fn fs_device(h: i64) -> u64 { return 0; }
+
+// Marks the file or folder open as `h` for deletion: POSIX semantics (the name goes at once), read-only files
+// included, or the classic disposition where the file system lacks those. 0 or the failure.
+fn delete_handle(h: u64) -> i64 {
+    let b = heap_alloc(8);
+    // FILE_DISPOSITION_FLAG_DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
+    put32(b, 0, 1 | 2 | 16);
+    var r: i64 = 0;
+    if SetFileInformationByHandle(h, 21, b, 4) == 0 {
+        let e = GetLastError();
+        if e == 87 || e == 50 || e == 1 {
+            put32(b, 0, 1);
+            if SetFileInformationByHandle(h, 4, b, 1) == 0 { r = failure(GetLastError() as i32); }
+        } else {
+            r = failure(e as i32);
+        }
+    }
+    heap_free(b);
+    return r;
+}
+
+// Removes entry `name` of folder `dir`, which is not a folder (a reparse point is removed itself): 0, GONE, IS_FOLDER (a folder
+// is there now), or the failure.
+fn fs_unlink(dir: i64, name: const u8[:]) -> i64 {
+    let h = nt_open(dir, name, ACCESS_ENTRY, OPEN_ENTRY);
+    if h < 0 {
+        if missing(h) { return aukio::detail_FS_GONE; }
+        return h;
+    }
+    let a = handle_attrs(h as u64);
+    if a != 4294967295 && a & FILE_ATTRIBUTE_DIRECTORY != 0 && a & FILE_ATTRIBUTE_REPARSE == 0 {
+        CloseHandle(h as u64);
+        return aukio::detail_FS_IS_FOLDER;
+    }
+    let r = delete_handle(h as u64);
+    CloseHandle(h as u64);
+    return r;
+}
+
+// Deletes the folder open as `h` through its own handle and closes it.
+fn fs_rmdir(parent: i64, name: const u8[:], h: i64) -> i64 {
+    let r = delete_handle(h as u64);
+    CloseHandle(h as u64);
+    return r;
+}
+
+// Appends the names (UTF-16 bytes, not `.` and `..`) of one bounded read of folder `dir`'s listing with their bounds: 1
+// when it read something, 0 at the end, or the failure. One GetFileInformationByHandleEx of at most LISTING bytes:
+// FileFullDirectoryInfo continues where the handle's last read stopped, FileFullDirectoryRestartInfo starts again,
+// which is also what a handle's first read does.
+fn fs_list(dir: i64, restart: bool, names: u8[>..]&, bounds: i64[>..]&) -> i64 {
+    if listing == 0 { listing = heap_alloc(LISTING); }
+    let class: u32 = if restart { 15 } else { 14 };
+    var rec: u8[600] = [0; 600];
+    if GetFileInformationByHandleEx(dir as u64, class, listing, LISTING as u32) == 0 {
+        let e = GetLastError();
+        if e == 18 { return 0; }
+        return failure(e as i32);
+    }
+    var off: u64 = 0;
+    loop {
+        // FILE_FULL_DIR_INFO: NextEntryOffset at 0, FileNameLength at 60, FileName at 68.
+        let next = get32(listing, off as i64);
+        let n = get32(listing, off as i64 + 60) as i64;
+        if n > 0 && n <= 600 && (off as i64) + 68 + n <= LISTING {
+            peek(rec[0], listing + off + 68, n as u64);
+            let nm = rec[..n];
+            let dot = (n == 2 && nm[0] == '.' && nm[1] == 0) || (n == 4 && nm[0] == '.' && nm[1] == 0 && nm[2] == '.' && nm[3] == 0);
+            if !dot {
+                bounds.push(names.len);
+                names.append(nm);
+                bounds.push(names.len);
+            }
+        }
+        if next == 0 { break; }
+        off += next;
+        if off as i64 >= LISTING { return failure(13); }
+    }
+    return 1;
+}
+
+// A name (UTF-16 bytes) as UTF-8 text, appended to `out`.
+fn fs_name_text(name: const u8[:], out: u8[>..]&) {
+    if name.len < 2 { return; }
+    let p = heap_wide(name);
+    let units = (name.len / 2) as i32;
+    let size = WideCharToMultiByte_size(65001, 0, p, units, 0, 0, 0, 0);
+    let start = out.len;
+    for k in size { out.push(0); }
+    if size > 0 { WideCharToMultiByte(65001, 0, p, units, out[start], size, 0, 0); }
+    heap_free(p);
+}

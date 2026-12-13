@@ -1,0 +1,518 @@
+namespace aukio;
+import src.types.types;
+
+// File-system primitives that are safe against links (3.18): the kind of a path without following it, a private
+// folder, the removal of a tree that never follows a link, and a file lock the system releases when its holder dies.
+// They are plain blocking calls: they work with or without a task table, and under the simulation backend they touch
+// the real file system. The walk of `remove_tree` is here, once for every system, on top of a few backend calls that
+// work relative to open folders (`aukio_sys::fs_*`); names stay in the backend's own encoding (bytes on Linux and
+// macOS, UTF-16 on Windows) until a failure is reported.
+
+// What is at a path, found without following a link there.
+enum PathKind {
+    // Nothing: no entry by that name, or a parent component is not a folder.
+    Missing,
+    // A regular file.
+    File,
+    // A folder (directory).
+    Folder,
+    // A symbolic link, whatever it points to (or nothing). On Windows any reparse point: a symbolic link, a junction, a
+    // mount point, a cloud placeholder.
+    Link,
+    // Anything else: a device, a named pipe, a socket.
+    Other,
+}
+
+// The result of `aukio::path_kind`: `err` is `Err.Ok` unless the kind could not be read (for example
+// `Err.PermissionDenied` when a parent folder may not be searched); `kind` is meaningful only then.
+struct PathInfo { err: Err, kind: PathKind }
+
+// The result of `aukio::create_private_dir`: `Err.Ok` when the folder was created; `existed` is true when anything was
+// already at the path (a file, a folder, a link, even a dangling one), with `err` the system's code for it.
+struct Created { err: Err, existed: bool }
+
+// Bounds for `aukio::remove_tree`. `max_entries` counts every entry the call looks at, the root included, whether it
+// removes it, fails to, or finds it gone. `max_depth` is how many folders deep below the root it goes; at most 1024.
+struct TreeLimits { max_entries: i64 = 100000, max_depth: i64 = 64 }
+
+// How `aukio::remove_tree` ended.
+enum TreeEnd {
+    // Everything at the path was removed.
+    Done,
+    // Nothing was at the path.
+    Missing,
+    // `max_entries` stopped it; call it again to continue.
+    EntryLimit,
+    // Folders deeper than `max_depth` were left, with the folders above them.
+    DepthLimit,
+    // The walk finished, but some entries could not be removed (`failed` of them).
+    Failed,
+}
+
+// The result of `aukio::remove_tree`: how it ended, how many entries it removed and how many it could not, and the
+// first failure: its error, and its path relative to the root in the first `failure_n` bytes of the `failure` slice
+// the caller passed (cut to fit). `err` is `Err.Ok` when nothing failed. `stopped` is true when the call stopped at
+// `max_entries` before it had seen the whole tree: with `EntryLimit` always; with `DepthLimit` or `Failed` it means
+// the limit was filled by entries it could not remove, so entries it has not reached may still be removable by a call
+// with a larger limit, where `stopped` false means everything left was seen and could not be removed. A path that is
+// not usable (empty, ending in `.` or `..`, holding a NUL byte) or limits out of range are `Failed` with `Err.Invalid`.
+struct Removed { end: TreeEnd, removed: i64, failed: i64, err: Err, failure_n: i64, stopped: bool = false }
+
+// A lock taken with `aukio::try_lock_file`: the open descriptor (handle on Windows) the lock lives on, and the number
+// of that taking, so that a copy of a lock already released is recognised even when the system has given the same
+// descriptor number to something else. `FileLock {}` is no lock.
+struct FileLock { handle: i64 = -1, id: i64 = 0 }
+
+// The result of `aukio::try_lock_file`: `Err.Ok` and the lock, `Err.Again` when another holder has it, or the failure.
+struct Locked { err: Err, lock: FileLock }
+
+// What the backend's `fs_enter` reports besides a folder handle (zero or more) or a failure (-(1000 + code)).
+let detail_FS_NOT_FOLDER:   i64 = -2;
+let detail_FS_GONE:         i64 = -3;
+let detail_FS_OTHER_DEVICE: i64 = -4;
+let detail_FS_IS_FOLDER:    i64 = -5;
+// `fs_lock` found the path naming another file than the one it locked, every time it tried.
+let detail_FS_NOT_SAME: i64 = -6;
+
+// The live locks: pairs of descriptor and taking number. A lock is released only through an entry here, so releasing a
+// copy twice, or a copy of a lock that is gone, never closes a descriptor that now belongs to something else. The
+// calls are for one thread at a time, like the rest of the runtime.
+var detail_fs_locks:   i64[>..] = [];
+var detail_fs_lock_id: i64      = 0;
+
+// The index of `lock` among the live locks (its first number), or -1.
+fn detail_fs_lock_at(lock: aukio::FileLock) -> i64 {
+    if lock.handle < 0 || lock.id <= 0 { return -1; }
+    var k = 0;
+    while k < detail_fs_locks.len {
+        if detail_fs_locks[k] == lock.handle && detail_fs_locks[k + 1] == lock.id { return k; }
+        k += 2;
+    }
+    return -1;
+}
+
+// Forgets live lock entry `k` and closes its descriptor.
+fn detail_fs_lock_drop(k: i64) {
+    aukio_sys::fs_close(detail_fs_locks[k]);
+    let last = detail_fs_locks.len - 2;
+    detail_fs_locks[k] = detail_fs_locks[last];
+    detail_fs_locks[k + 1] = detail_fs_locks[last + 1];
+    detail_fs_locks.resize(last);
+}
+
+// The error of a backend failure code (-(1000 + the system's code)).
+fn detail_fs_err(code: i64) -> aukio::Err { return aukio_sys::err_of((-1000 - code) as i32); }
+
+// The machine a Linux kernel reports (`uname`'s machine field) as the backend's code: 1 for x86_64, 2 for aarch64,
+// 0 for anything else. The file-system calls know the flag values, system-call numbers and `stat` layout of exactly
+// these two; on any other machine they return `Err.Unsupported` instead of guessing.
+fn aukio::detail_linux_arch(machine: const u8[:]) -> i64 {
+    if machine == "x86_64" { return 1; }
+    if machine == "aarch64" { return 2; }
+    return 0;
+}
+
+// Whether `path` can name a file at all: not empty and without a NUL byte.
+fn detail_fs_path_ok(path: const u8[:]) -> bool {
+    if path.len == 0 { return false; }
+    for b in path { if b == 0 { return false; } }
+    return true;
+}
+
+// The kind of entry at `path`, without following a link there (links in its parent folders are followed). Advisory:
+// another process may change the path right after. Never use it to decide whether to follow a path.
+fn aukio::path_kind(path: const u8[:]) -> aukio::PathInfo {
+    if !detail_fs_path_ok(path) { return aukio::PathInfo { aukio::Err.Invalid, aukio::PathKind.Missing }; }
+    if !aukio_sys::fs_ready() { return aukio::PathInfo { aukio::Err.Unsupported, aukio::PathKind.Missing }; }
+    let k = aukio_sys::fs_kind(path);
+    if k < 0 { return aukio::PathInfo { aukio_sys::err_of((-1000 - k) as i32), aukio::PathKind.Missing }; }
+    if k == 1 { return aukio::PathInfo { aukio::Err.Ok, aukio::PathKind.File }; }
+    if k == 2 { return aukio::PathInfo { aukio::Err.Ok, aukio::PathKind.Folder }; }
+    if k == 3 { return aukio::PathInfo { aukio::Err.Ok, aukio::PathKind.Link }; }
+    if k == 4 { return aukio::PathInfo { aukio::Err.Ok, aukio::PathKind.Other }; }
+    return aukio::PathInfo { aukio::Err.Ok, aukio::PathKind.Missing };
+}
+
+// Creates exactly one folder at `path`, readable, writable and searchable by the calling user only, or fails. It fails
+// with `existed` when anything is at the path, a dangling link included, and never changes what was there. On Linux
+// and macOS the folder's mode is exactly 0700 when the call returns, whatever the umask, and never wider at any moment
+// (the umask is never changed); the call also fails if, right after creating it, what is at the path is not a folder
+// owned by the caller (someone swapped it). On Windows
+// the folder gets a protected access list that grants full control to the current user's account only, inherited
+// by everything created inside it; administrators can still take it by privilege, and a file system without access
+// lists (FAT, exFAT) protects nothing. Parent folders must exist; links in them are followed.
+fn aukio::create_private_dir(path: const u8[:]) -> aukio::Created {
+    if !detail_fs_path_ok(path) { return aukio::Created { aukio::Err.Invalid, false }; }
+    if !aukio_sys::fs_ready() { return aukio::Created { aukio::Err.Unsupported, false }; }
+    let r = aukio_sys::fs_private_dir(path);
+    if r == 0 { return aukio::Created { aukio::Err.Ok, false }; }
+    if r > 0 { return aukio::Created { aukio_sys::err_of(r as i32), true }; }
+    return aukio::Created { aukio_sys::err_of((-1000 - r) as i32), false };
+}
+
+// The check `aukio::create_private_dir` makes right after creating its folder, on whatever is at `path` now: for tests,
+// which use it on a folder put there beforehand to stand in for one swapped in after the `mkdir`.
+fn aukio::detail_private_check(path: const u8[:]) -> aukio::Err {
+    if !detail_fs_path_ok(path) { return aukio::Err.Invalid; }
+    if !aukio_sys::fs_ready() { return aukio::Err.Unsupported; }
+    let r = aukio_sys::fs_private_check(path);
+    return if r == 0 { aukio::Err.Ok } else { detail_fs_err(r) };
+}
+
+// Opens or creates the lock file at `path` and takes an exclusive lock on it without waiting: `Err.Again` when another
+// open of it holds the lock (in this process too). A link at the path is never followed (`Err.Os`), a path that is not
+// a regular file is refused (`Err.Invalid`), and on Linux and macOS so is a file another user owns
+// (`Err.PermissionDenied`); the file's content is never read, written or truncated. A new file is the caller's only
+// (mode 0600 on Linux and macOS, the owner-only access list on Windows).
+//
+// Once locked, the call checks that the path still names the very file it locked (device and inode; volume and file
+// id on Windows), without following a link: a lock file that another process deleted, or replaced, between this
+// call's open and its lock is not a lock on the path. Then it opens the path again and retries, a few times, and
+// reports `Err.Again` if the path keeps changing. So a lock that is returned was, at that instant, the lock of the file
+// the path names; while it is held, a process that also uses these calls can only remove that file through
+// `aukio::remove_locked_file`, which needs this lock.
+//
+// The lock lasts until `aukio::unlock_file` or `aukio::remove_locked_file`, or until the process ends, however it ends:
+// the system drops it with the process's descriptors. A child started with `aukio::spawn_process` never holds it (the
+// descriptor is close-on-exec, the Windows handle is not inheritable). Use it on local file systems: on network file
+// systems it is only as reliable as the server's lock manager.
+fn aukio::try_lock_file(path: const u8[:]) -> aukio::Locked {
+    if !detail_fs_path_ok(path) { return aukio::Locked { aukio::Err.Invalid, aukio::FileLock {} }; }
+    if !aukio_sys::fs_ready() { return aukio::Locked { aukio::Err.Unsupported, aukio::FileLock {} }; }
+    let r = aukio_sys::fs_lock(path);
+    if r == -1 || r == detail_FS_NOT_SAME { return aukio::Locked { aukio::Err.Again, aukio::FileLock {} }; }
+    if r < 0 { return aukio::Locked { detail_fs_err(r), aukio::FileLock {} }; }
+    detail_fs_lock_id += 1;
+    detail_fs_locks.push(r);
+    detail_fs_locks.push(detail_fs_lock_id);
+    return aukio::Locked { aukio::Err.Ok, aukio::FileLock { r, detail_fs_lock_id } };
+}
+
+// Releases a lock from `aukio::try_lock_file` and sets `lock` to no lock. A lock that is not held (already released,
+// a copy of a released lock, or `FileLock {}`) is ignored: nothing is closed.
+fn aukio::unlock_file(lock: aukio::FileLock&) {
+    let k = detail_fs_lock_at(lock);
+    if k >= 0 { detail_fs_lock_drop(k); }
+    lock = aukio::FileLock {};
+}
+
+// Removes the lock file at `path` while holding its lock, then releases the lock and sets `lock` to no lock: what a
+// process that found a lock file whose owner is gone does last. The path is removed only if it still names the file
+// `lock` holds (checked without following a link; on Windows the file is deleted through the locked handle itself), so
+// a sweeper never removes a lock file that another process created after the one it locked was gone. `Err.Ok` when it
+// was removed; `Err.NotFound` when the path no longer names the locked file (nothing there, or another entry, which is
+// left in place); `Err.Invalid` when `lock` is not held; otherwise the failure. The lock is released in every case.
+fn aukio::remove_locked_file(lock: aukio::FileLock&, path: const u8[:]) -> aukio::Err {
+    let k = detail_fs_lock_at(lock);
+    lock = aukio::FileLock {};
+    if k < 0 { return aukio::Err.Invalid; }
+    var e = aukio::Err.Invalid;
+    if detail_fs_path_ok(path) {
+        let r = aukio_sys::fs_lock_remove(detail_fs_locks[k], path);
+        e = if r == 0 { aukio::Err.Ok } else if r == detail_FS_GONE { aukio::Err.NotFound } else { detail_fs_err(r) };
+    }
+    detail_fs_lock_drop(k);
+    return e;
+}
+
+// One open folder of the walk: its handle, its own name (bytes `name_off..name_off + name_len` of the walk's path
+// store), the names of its current listing chunk (`first..last` in the walk's bounds) and the next one to look at,
+// whether its listing reached its end, whether the next read starts the listing again, whether it was listed a second
+// time, and whether something in it stays (so it cannot be removed).
+struct detail_FsLevel {
+    dir:      i64  = -1,
+    name_off: i64  = 0,
+    name_len: i64  = 0,
+    first:    i64  = 0,
+    last:     i64  = 0,
+    next:     i64  = 0,
+    ended:    bool = false,
+    restart:  bool = false,
+    relisted: bool = false,
+    keeps:    bool = false,
+}
+
+// The walk's state, kept in globals so the walk is one flat loop: the open folders, the names of each open folder's
+// current chunk (bytes) with their bounds as start and end pairs, and the names of the open folders for reporting a
+// path. Only the chunk of each open folder is held, so memory is bounded by the depth, not by the size of a folder.
+var detail_fs_levels: detail_FsLevel[>..] = [];
+var detail_fs_names:  u8[>..]             = [];
+var detail_fs_bounds: i64[>..]            = [];
+var detail_fs_path:   u8[>..]             = [];
+var detail_fs_cur:    u8[>..]             = [];
+
+// Copies name `k` of the listing into `detail_fs_cur`.
+fn detail_fs_take(k: i64) {
+    detail_fs_cur.clear();
+    let s = detail_fs_bounds[2 * k];
+    let e = detail_fs_bounds[2 * k + 1];
+    for i in e - s { detail_fs_cur.push(detail_fs_names[s + i]); }
+}
+
+// Records a failure: counts it, and keeps the first one's error and path (relative to the root, `/` between names).
+fn detail_fs_fail(r: aukio::Removed&, e: aukio::Err, name: const u8[:], failure: u8[:]) {
+    r.failed += 1;
+    if r.failed > 1 { return; }
+    r.err = e;
+    var text: u8[>..] = [];
+    for k in detail_fs_levels.len {
+        if k > 0 {
+            let l = detail_fs_levels[k];
+            aukio_sys::fs_name_text(detail_fs_path[l.name_off..l.name_off + l.name_len], text);
+            text.push('/');
+        }
+    }
+    aukio_sys::fs_name_text(name, text);
+    let n = min(text.len, failure.len);
+    for i in n { failure[i] = text[i]; }
+    r.failure_n = n;
+}
+
+// Drops the chunk of the top folder `level` (its names are the last ones held).
+fn detail_fs_drop_chunk(level: i64) {
+    let first = detail_fs_levels[level].first;
+    detail_fs_names.resize(if first > 0 { detail_fs_bounds[2 * first - 1] } else { 0 });
+    detail_fs_bounds.resize(2 * first);
+    detail_fs_levels[level].last = first;
+    detail_fs_levels[level].next = first;
+}
+
+// Reads the next chunk of the top folder `level`'s listing in place of the one used up (one bounded read of the
+// backend); at the end of the listing marks it ended. A listing failure is reported, and the folder then stays.
+fn detail_fs_read(level: i64, r: aukio::Removed&, failure: u8[:]) {
+    detail_fs_drop_chunk(level);
+    let restart = detail_fs_levels[level].restart;
+    detail_fs_levels[level].restart = false;
+    let l = aukio_sys::fs_list(detail_fs_levels[level].dir, restart, detail_fs_names, detail_fs_bounds);
+    detail_fs_levels[level].last = detail_fs_bounds.len / 2;
+    if l == 0 { detail_fs_levels[level].ended = true; }
+    if l < 0 {
+        // A folder that cannot be listed stays, and so does everything above it.
+        detail_fs_levels[level].ended = true;
+        detail_fs_levels[level].keeps = true;
+        detail_fs_cur.clear();
+        detail_fs_fail(r, detail_fs_err(l), detail_fs_cur, failure);
+    }
+}
+
+// Opens a new level for folder handle `h` named by `detail_fs_cur`; its listing is read when the walk gets to it.
+fn detail_fs_push(h: i64) {
+    let off = detail_fs_path.len;
+    for b in detail_fs_cur { detail_fs_path.push(b); }
+    let at = detail_fs_bounds.len / 2;
+    detail_fs_levels.push(detail_FsLevel { h, off, detail_fs_cur.len, at, at, at, false, false, false, false });
+}
+
+// Closes every open folder and the root's parent, and empties the walk's state.
+fn detail_fs_reset(parent: i64) {
+    for k in detail_fs_levels.len { aukio_sys::fs_close(detail_fs_levels[k].dir); }
+    if parent >= 0 { aukio_sys::fs_close(parent); }
+    detail_fs_levels.clear();
+    detail_fs_names.clear();
+    detail_fs_bounds.clear();
+    detail_fs_path.clear();
+    detail_fs_cur.clear();
+}
+
+// Removes the file, link or folder at `path`, with everything in a folder, and never follows a link to do it: below
+// the root no path is resolved again, every entry is opened relative to its open folder, a link (on Windows any
+// reparse point) at any depth, the root included, is removed itself, and a folder is entered only by an open that
+// refuses a link at that instant. It never enters a mount point, the root included: on Linux a folder that is the
+// root of any mount (bind mounts too) or on another mount than the root's parent, on macOS a mount point or a folder
+// on another device, on Windows any reparse point; that counts as a failure (`Err.Unsupported`) and the mount point is
+// left. Links in the parent folders of `path` are followed, as with any path: pass a path whose parents only trusted
+// users can change.
+//
+// It removes what the calling user may remove and goes on past what it may not (counted in `failed`, the first
+// reported with its relative path in `failure`); the folders above such an entry stay. `limits` bound the work: a call
+// deals with at most `max_entries` entries (removed, failed, found gone, or left at the depth limit; entering a folder
+// is not counted) and leaves folders deeper than `max_depth`. A call that reaches `max_entries` returns
+// `TreeEnd.EntryLimit` only if it removed at least one entry (or found one gone): the tree shrank, and a loop that calls
+// again while the result is `EntryLimit` always ends. A call whose limit was filled by entries it could not remove
+// returns what it met, `DepthLimit` or else `Failed` with the first failure, and sets `stopped`: entries it did not
+// reach may still be removable with a larger limit. Without `stopped`, `DepthLimit` and `Failed` mean the whole tree
+// was seen and what is left cannot be removed (within `max_depth`). Entries that keep turning into folders while the
+// call removes them can fill the limit too: then it is `Failed` with `Err.Again`.
+//
+// Folders are read a bounded chunk at a time (at most 4 KiB of names, about 170 entries, per read), so one call does at
+// most `max_entries` removals plus one folder removal per level it leaves, opens at most `max_entries + max_depth`
+// folders, makes about that many folder reads, and holds one descriptor and one chunk (about 8 KiB) per open level,
+// whatever the size of a folder. It blocks while it works; in a game loop pass a `max_entries` of a few hundred per
+// frame and call it again while it returns `EntryLimit`.
+fn aukio::remove_tree(path: const u8[:], limits: aukio::TreeLimits, failure: u8[:]) -> aukio::Removed {
+    var r = aukio::Removed { aukio::TreeEnd.Done, 0, 0, aukio::Err.Ok, 0, false };
+    if !detail_fs_path_ok(path) || limits.max_entries < 1 || limits.max_depth < 0 || limits.max_depth > 1024 {
+        r.end = aukio::TreeEnd.Failed;
+        r.err = aukio::Err.Invalid;
+        return r;
+    }
+    if !aukio_sys::fs_ready() {
+        r.end = aukio::TreeEnd.Failed;
+        r.err = aukio::Err.Unsupported;
+        return r;
+    }
+    detail_fs_reset(-1);
+    var parent: i64 = -1;
+    let root = aukio_sys::fs_root(path, parent, detail_fs_cur);
+    if root < 0 {
+        r.end = aukio::TreeEnd.Failed;
+        r.err = detail_fs_err(root);
+        detail_fs_reset(parent);
+        return r;
+    }
+    // What the limit counts: every entry removed, failed, found gone, or left at the depth limit, and every folder
+    // removed. Entering a folder is free, so a call that stops at the limit has always dealt with at least one entry,
+    // however deep the first one is; the descent is bounded by `max_depth` instead.
+    var charged: i64  = 0;
+    var deep:    bool = false;
+    // Entries found gone (removed by someone else meanwhile): like removals, they shrink the tree.
+    var vanished: i64  = 0;
+    var capped:   bool = false;
+    // Every folder entered must be on the root's parent's mount.
+    let device = aukio_sys::fs_device(parent);
+    // The root itself: a folder to walk, or an entry to remove. An entry that turns into a folder while it is being
+    // removed is looked at again, a few times at most.
+    var tries = 0;
+    loop {
+        tries += 1;
+        let h = aukio_sys::fs_enter(parent, detail_fs_cur, device);
+        if h >= 0 {
+            detail_fs_push(h);
+            break;
+        }
+        if h == detail_FS_GONE {
+            r.end = aukio::TreeEnd.Missing;
+            detail_fs_reset(parent);
+            return r;
+        }
+        if h == detail_FS_NOT_FOLDER {
+            let u = aukio_sys::fs_unlink(parent, detail_fs_cur);
+            if u == 0 {
+                r.removed = 1;
+            } else if u == detail_FS_GONE {
+                r.end = aukio::TreeEnd.Missing;
+            } else if u == detail_FS_IS_FOLDER && tries < 4 {
+                continue;
+            } else {
+                r.end = aukio::TreeEnd.Failed;
+                detail_fs_fail(r, detail_fs_err(u), detail_fs_cur, failure);
+            }
+            detail_fs_reset(parent);
+            return r;
+        }
+        r.end = aukio::TreeEnd.Failed;
+        detail_fs_fail(r, if h == detail_FS_OTHER_DEVICE { aukio::Err.Unsupported } else { detail_fs_err(h) },
+                       detail_fs_cur, failure);
+        detail_fs_reset(parent);
+        return r;
+    }
+    while detail_fs_levels.len > 0 {
+        let top = detail_fs_levels.len - 1;
+        let lv = detail_fs_levels[top];
+        if lv.next >= lv.last {
+            if !lv.ended {
+                // The chunk is used up: read the next one, unless the limit is already reached.
+                if charged >= limits.max_entries {
+                    capped = true;
+                    break;
+                }
+                detail_fs_read(top, r, failure);
+                continue;
+            }
+            if !lv.keeps && !lv.relisted {
+                // It seems empty now: read it once more from the start, for entries added or skipped meanwhile.
+                detail_fs_levels[top].relisted = true;
+                detail_fs_levels[top].ended = false;
+                detail_fs_levels[top].restart = true;
+                continue;
+            }
+            // Done with this folder: remove it unless something in it stays, then go back to its parent.
+            detail_fs_drop_chunk(top);
+            detail_fs_cur.clear();
+            for i in lv.name_len { detail_fs_cur.push(detail_fs_path[lv.name_off + i]); }
+            let up = if top > 0 { detail_fs_levels[top - 1].dir } else { parent };
+            // The folder's handle is closed by either call; the level is gone before a failure is reported, so the
+            // reported path ends with the folder's own name.
+            detail_fs_levels.resize(top);
+            var stays = lv.keeps;
+            if lv.keeps {
+                aukio_sys::fs_close(lv.dir);
+            } else {
+                charged += 1;
+                let d = aukio_sys::fs_rmdir(up, detail_fs_cur, lv.dir);
+                if d == 0 {
+                    r.removed += 1;
+                } else if d == detail_FS_GONE {
+                    vanished += 1;
+                } else {
+                    detail_fs_fail(r, detail_fs_err(d), detail_fs_cur, failure);
+                    stays = true;
+                }
+            }
+            detail_fs_path.resize(lv.name_off);
+            if top > 0 && stays { detail_fs_levels[top - 1].keeps = true; }
+            continue;
+        }
+        if charged >= limits.max_entries {
+            capped = true;
+            break;
+        }
+        detail_fs_levels[top].next = lv.next + 1;
+        detail_fs_take(lv.next);
+        let h = aukio_sys::fs_enter(lv.dir, detail_fs_cur, device);
+        // Entering a folder is not charged; anything else done with this entry is.
+        if h < 0 || top + 1 > limits.max_depth { charged += 1; }
+        if h >= 0 {
+            if top + 1 > limits.max_depth {
+                aukio_sys::fs_close(h);
+                deep = true;
+                detail_fs_levels[top].keeps = true;
+            } else {
+                detail_fs_push(h);
+            }
+            continue;
+        }
+        if h == detail_FS_GONE {
+            vanished += 1;
+            continue;
+        }
+        if h == detail_FS_NOT_FOLDER {
+            let u = aukio_sys::fs_unlink(lv.dir, detail_fs_cur);
+            if u == 0 {
+                r.removed += 1;
+            } else if u == detail_FS_IS_FOLDER {
+                // It became a folder after it was opened: look at it again (charged again, so a swap back and forth
+                // cannot keep the call going).
+                detail_fs_levels[top].next = lv.next;
+            } else if u == detail_FS_GONE {
+                vanished += 1;
+            } else {
+                detail_fs_fail(r, detail_fs_err(u), detail_fs_cur, failure);
+                detail_fs_levels[top].keeps = true;
+            }
+            continue;
+        }
+        if h == detail_FS_OTHER_DEVICE {
+            detail_fs_fail(r, aukio::Err.Unsupported, detail_fs_cur, failure);
+        } else {
+            detail_fs_fail(r, detail_fs_err(h), detail_fs_cur, failure);
+        }
+        detail_fs_levels[top].keeps = true;
+    }
+    detail_fs_reset(parent);
+    // `EntryLimit` only when the tree shrank, so "call again while EntryLimit" always ends; a call whose limit was
+    // filled by entries it could not remove reports what it met instead, with `stopped` set.
+    r.stopped = capped;
+    if capped && (r.removed > 0 || vanished > 0) {
+        r.end = aukio::TreeEnd.EntryLimit;
+    } else if deep {
+        r.end = aukio::TreeEnd.DepthLimit;
+    } else if r.failed > 0 {
+        r.end = aukio::TreeEnd.Failed;
+    } else if capped {
+        // The limit was filled by entries that kept turning into folders while the call removed them.
+        r.end = aukio::TreeEnd.Failed;
+        r.err = aukio::Err.Again;
+    }
+    return r;
+}
