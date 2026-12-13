@@ -1314,6 +1314,13 @@ fn file_id(h: u64, id: u8[24]&) -> bool {
 // name is still there until the handle that is deleting it closes, and opens fail meanwhile.
 fn delete_pending() -> bool { return RtlGetLastNtStatus() == -1073741738; }
 
+// Whether the last failed call in this thread failed because its handle's file or folder was deleted meanwhile, by
+// this process or another (STATUS_DELETE_PENDING, or STATUS_FILE_DELETED once it is gone).
+fn handle_gone() -> bool {
+    let s = RtlGetLastNtStatus();
+    return s == -1073741738 || s == -1073741533;
+}
+
 // The volume and file id of what `path` names, not following a reparse point there, into `id`: 0, GONE when nothing is
 // there or it is being deleted, or the failure.
 fn path_id(path: const u8[:], id: u8[24]&) -> i64 {
@@ -1436,6 +1443,8 @@ fn nt_open(dir: i64, name: const u8[:], access: u32, options: u32) -> i64 {
     heap_free(oa);
     heap_free(us);
     heap_free(text);
+    // An entry being deleted (STATUS_DELETE_PENDING) is as good as gone.
+    if status == -1073741738 { return failure(2); }
     if status < 0 { return failure(RtlNtStatusToDosError(status) as i32); }
     return h as i64;
 }
@@ -1534,15 +1543,57 @@ fn fs_unlink(dir: i64, name: const u8[:]) -> i64 {
     return r;
 }
 
-// Deletes the folder open as `h` through its own handle and closes it.
+// Deletes the folder open as `h` through its own handle and closes it: 0, GONE (it was deleted meanwhile and nothing has
+// its name), NOT_FOLDER (it was deleted meanwhile and another entry has its name now), NOT_SAME (it is not empty:
+// entries were added after it was listed), or the failure. Checking that `name` still names it first means a
+// replacement is reported rather than left behind unseen.
 fn fs_rmdir(parent: i64, name: const u8[:], h: i64) -> i64 {
+    var mine:  u8[24] = [0; 24];
+    var there: u8[24] = [0; 24];
+    if !file_id(h as u64, mine) {
+        let gone = handle_gone();
+        let e = GetLastError();
+        CloseHandle(h as u64);
+        if !gone { return failure(e as i32); }
+        return name_now(parent, name);
+    }
+    let o = nt_open(parent, name, ACCESS_ENTRY, OPEN_ENTRY);
+    if o < 0 {
+        CloseHandle(h as u64);
+        if missing(o) { return aukio::detail_FS_GONE; }
+        return o;
+    }
+    let read = file_id(o as u64, there);
+    CloseHandle(o as u64);
+    if read && !same_id(mine, there) {
+        CloseHandle(h as u64);
+        return aukio::detail_FS_NOT_FOLDER;
+    }
     let r = delete_handle(h as u64);
+    if r < 0 && handle_gone() {
+        CloseHandle(h as u64);
+        return name_now(parent, name);
+    }
     CloseHandle(h as u64);
+    // ERROR_DIR_NOT_EMPTY.
+    if r == failure(145) { return aukio::detail_FS_NOT_SAME; }
     return r;
 }
 
+// After the folder walked as `name` of `parent` turned out to be deleted: GONE when nothing has its name, NOT_FOLDER
+// when another entry does now.
+fn name_now(parent: i64, name: const u8[:]) -> i64 {
+    let o = nt_open(parent, name, ACCESS_ENTRY, OPEN_ENTRY);
+    if o >= 0 {
+        CloseHandle(o as u64);
+        return aukio::detail_FS_NOT_FOLDER;
+    }
+    return aukio::detail_FS_GONE;
+}
+
 // Appends the names (UTF-16 bytes, not `.` and `..`) of one bounded read of folder `dir`'s listing with their bounds: 1
-// when it read something, 0 at the end, or the failure. One GetFileInformationByHandleEx of at most LISTING bytes:
+// when it read something, 0 at the end, GONE when the folder was deleted after it was opened, or the failure. One
+// GetFileInformationByHandleEx of at most LISTING bytes:
 // FileFullDirectoryInfo continues where the handle's last read stopped, FileFullDirectoryRestartInfo starts again,
 // which is also what a handle's first read does.
 fn fs_list(dir: i64, restart: bool, names: u8[>..]&, bounds: i64[>..]&) -> i64 {
@@ -1550,8 +1601,10 @@ fn fs_list(dir: i64, restart: bool, names: u8[>..]&, bounds: i64[>..]&) -> i64 {
     let class: u32 = if restart { 15 } else { 14 };
     var rec: u8[600] = [0; 600];
     if GetFileInformationByHandleEx(dir as u64, class, listing, LISTING as u32) == 0 {
+        let gone = handle_gone();
         let e = GetLastError();
         if e == 18 { return 0; }
+        if gone { return aukio::detail_FS_GONE; }
         return failure(e as i32);
     }
     var off: u64 = 0;

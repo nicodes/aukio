@@ -309,6 +309,7 @@ def run(tool, base):
     line = tool("until-done", wide, 700)
     assert line == f"until-done: TreeEnd.Done {5001 - gone} true", f"incremental removal after {gone}: {line}"
     progress(tool, base)
+    concurrent(tool, base)
     deep_levels = 120 if sys.platform == "darwin" else 300
     deep = fresh(base, "deep")
     here = deep
@@ -478,6 +479,104 @@ def progress(tool, base):
     else:
         print("ok fs: unremovable entries end the loop (DepthLimit with limits 1 to 12; read-only folder cases need "
               "POSIX and not root)")
+
+
+def concurrent(tool, base):
+    """Another process removing or replacing folders in the tree during a call: never a terminal result that claims the
+    whole tree was seen while removable entries are left. First each moment through the test hook (the walk changes its
+    own tree there, as another process would), then a racer of bounded duration."""
+    def fill(tree):
+        (tree / "d" / "x").mkdir(parents=True)
+        for k in range(5):
+            (tree / "d" / f"f{k}").write_text("x")
+
+    # 1: the folder is removed after the walk opened it and before it lists it (Linux lists it as ENOENT).
+    tree = fresh(base, "gone after open")
+    fill(tree)
+    line = tool("hook", tree, 1, "x", "")
+    assert removed(line)[0] == "TreeEnd.Done" and not stopped(line), line
+    assert not os.path.lexists(tree), line
+    # 2: once emptied, the folder is replaced by a file of the same name before its own removal.
+    tree = fresh(base, "flipped to a file")
+    fill(tree)
+    line = tool("hook", tree, 2, "x", tree / "d" / "x")
+    assert removed(line)[0] == "TreeEnd.Done" and not stopped(line), line
+    assert not os.path.lexists(tree), line
+    # 3: once emptied, a file is added to the folder before its removal.
+    tree = fresh(base, "filled late")
+    fill(tree)
+    line = tool("hook", tree, 3, "x", tree / "d" / "x" / "late")
+    assert removed(line)[0] == "TreeEnd.Done" and not stopped(line), line
+    assert not os.path.lexists(tree), line
+    # The root itself replaced by a file: the call cannot look at its name again, so it says "call again".
+    tree = fresh(base, "root flipped")
+    fill(tree)
+    line = tool("hook", tree, 2, tree.name, tree)
+    end, gone, failed, err, _ = removed(line)
+    assert end == "TreeEnd.EntryLimit" and stopped(line) and failed == 0, line
+    assert os.path.isfile(tree), line
+    line = tool("remove", tree, 100, 64)
+    assert removed(line)[:2] == ("TreeEnd.Done", 1) and not os.path.lexists(tree), line
+    print("ok fs: a folder removed after it was opened, replaced by a file or filled after it was emptied, and a "
+          "replaced root (test hook)")
+
+    # A racer that keeps removing and recreating entries in the tree (on POSIX flipping five names between file and
+    # folder, on Windows creating and removing five folders, as a Python file handle would block deletion there) for
+    # two seconds while the loop "call again while EntryLimit" runs. Every terminal result must be honest: Done, or a
+    # result with `stopped` set. Once the racer stops, the loop removes everything.
+    tree = fresh(base, "racer")
+    stop = threading.Event()
+    flips = [0]
+
+    def racer():
+        i = 0
+        while not stop.is_set():
+            at = tree / "d" / f"x{i % 5}"
+            try:
+                if os.path.isdir(at):
+                    os.rmdir(at)
+                elif os.path.lexists(at):
+                    os.unlink(at)
+                if WINDOWS or i % 2:
+                    os.mkdir(at)
+                else:
+                    at.write_text("")
+                flips[0] += 1
+            except OSError:
+                pass
+            i += 1
+
+    fill(tree)
+    thread = threading.Thread(target=racer)
+    thread.start()
+    seen = {}
+    dishonest = []
+    calls = 0
+    deadline = time.monotonic() + 2
+    try:
+        while time.monotonic() < deadline:
+            if not os.path.lexists(tree):
+                try:
+                    fill(tree)
+                except OSError:
+                    pass
+            line = tool("remove", tree, 1000, 64)
+            calls += 1
+            end = removed(line)[0]
+            seen[end] = seen.get(end, 0) + 1
+            if end not in ("TreeEnd.Done", "TreeEnd.Missing", "TreeEnd.EntryLimit") and not stopped(line):
+                dishonest.append(line)
+    finally:
+        stop.set()
+        thread.join()
+    assert not dishonest, f"{len(dishonest)} of {calls} calls claimed the whole tree was seen: {dishonest[:3]}"
+    for _ in range(100):
+        line = tool("remove", tree, 1000, 64)
+        if removed(line)[0] != "TreeEnd.EntryLimit":
+            break
+    assert removed(line)[0] in ("TreeEnd.Done", "TreeEnd.Missing") and not os.path.lexists(tree), line
+    print(f"ok fs: {calls} calls against a racer ({flips[0]} changes in 2 s), every terminal result honest: "
+          f"{dict(sorted(seen.items()))}")
 
 
 def timed(tool, *args):

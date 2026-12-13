@@ -1516,8 +1516,9 @@ fn fs_unlink(dir: i64, name: const u8[:]) -> i64 {
     return failure(e);
 }
 
-// Closes folder `h` and removes the empty folder `name` of `parent`: 0, GONE, or the failure (ENOTEMPTY when
-// something was added, ENOTDIR when something else is there now; neither is removed).
+// Closes folder `h` and removes the empty folder `name` of `parent`: 0, GONE, NOT_FOLDER (the folder is gone and an
+// entry that is not a folder has its name now), NOT_SAME (it is not empty: entries were added after it was listed, or
+// another folder has its name now), or the failure. Nothing is removed in the last three cases.
 fn fs_rmdir(parent: i64, name: const u8[:], h: i64) -> i64 {
     fs_close(h);
     if !cstr(name) { return failure(36); }
@@ -1525,11 +1526,14 @@ fn fs_rmdir(parent: i64, name: const u8[:], h: i64) -> i64 {
     if unlinkat(parent as i32, name_buf[0], 512) == 0 { return 0; }
     let e = errno();
     if e == 2 { return aukio::detail_FS_GONE; }
+    if e == 20 { return aukio::detail_FS_NOT_FOLDER; }
+    if e == 39 || e == 17 { return aukio::detail_FS_NOT_SAME; }
     return failure(e);
 }
 
 // Appends the names (not `.` and `..`) of one bounded read of folder `dir`'s listing to `names`, with their start and
-// end in `bounds`: 1 when it read something, 0 at the end of the listing, or the failure. One `getdents64` of at most
+// end in `bounds`: 1 when it read something, 0 at the end of the listing, GONE when the folder was removed after it
+// was opened (ENOENT), or the failure. One `getdents64` of at most
 // DENTS bytes, continuing where the descriptor's last read stopped, or from the start when `restart`.
 fn fs_list(dir: i64, restart: bool, names: u8[>..]&, bounds: i64[>..]&) -> i64 {
     if dents == 0 {
@@ -1540,7 +1544,11 @@ fn fs_list(dir: i64, restart: bool, names: u8[>..]&, bounds: i64[>..]&) -> i64 {
     let nr: i64 = if fs_x86() { 217 } else { 61 };
     var rec: u8[512] = [0; 512];
     let n = syscall3(nr, dir, dents as i64, DENTS);
-    if n < 0 { return failure(errno()); }
+    if n < 0 {
+        let e = errno();
+        if e == 2 { return aukio::detail_FS_GONE; }
+        return failure(e);
+    }
     if n == 0 { return 0; }
     var off: i64 = 0;
     while off < n {
