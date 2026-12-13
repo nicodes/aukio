@@ -91,6 +91,9 @@ extern "ntdll" {
     fn NtCreateFile(h: u64&, access: u32, attrs: u64, status: u64, size: u64, file_attrs: u32, share: u32, disposition: u32,
                     options: u32, ea: u64, ea_size: u32) -> i32;
     fn RtlNtStatusToDosError(status: i32) -> u32;
+    // The NTSTATUS behind the calling thread's last Win32 error: tells STATUS_DELETE_PENDING apart from a refusal,
+    // which both read as ERROR_ACCESS_DENIED.
+    fn RtlGetLastNtStatus() -> i32;
 }
 extern "winmm" {
     fn timeBeginPeriod(ms: u32) -> u32;
@@ -1268,17 +1271,22 @@ fn file_id(h: u64, id: u8[24]&) -> bool {
     return ok;
 }
 
+// Whether the last failed call in this thread failed because the file is being deleted (STATUS_DELETE_PENDING): its
+// name is still there until the handle that is deleting it closes, and opens fail meanwhile.
+fn delete_pending() -> bool { return RtlGetLastNtStatus() == -1073741738; }
+
 // The volume and file id of what `path` names, not following a reparse point there, into `id`: 0, GONE when nothing is
-// there, or the failure.
+// there or it is being deleted, or the failure.
 fn path_id(path: const u8[:], id: u8[24]&) -> i64 {
     let w = long_path(path);
     if w == 0 { return failure(GetLastError() as i32); }
     // FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS.
     let h = CreateFileW(w, 128, 7, 0, 3, 2097152 | 33554432, 0);
     let e = GetLastError();
+    let pending = h == 18446744073709551615 && delete_pending();
     heap_free(w);
     if h == 18446744073709551615 {
-        if e == 2 || e == 3 { return aukio::detail_FS_GONE; }
+        if e == 2 || e == 3 || pending { return aukio::detail_FS_GONE; }
         return failure(e as i32);
     }
     let ok = file_id(h, id);
@@ -1296,7 +1304,8 @@ fn same_id(a: u8[24]&, b: u8[24]&) -> bool {
 // Opens or creates the lock file (a new one owner-only; a reparse point is opened as itself and refused), locks one
 // byte far past its end with LockFileEx, so its content stays readable, and checks that the path, not following a
 // reparse point, still names that file (volume and file id); if not, it closes it and tries again, eight times at
-// most. The handle, -1 when another handle holds the lock, NOT_SAME when the path kept changing, or the failure. The
+// most; a lock file that another process is deleting is waited for the same way. The handle, -1 when another handle
+// holds the lock, NOT_SAME when the path kept changing or stayed in deletion, or the failure. The
 // handle is not inheritable, and has DELETE access so that `fs_lock_remove` can delete the file through it. The file's
 // owner is not checked: on Windows an elevated administrator's files belong to the Administrators group, so the check
 // would refuse the caller's own lock files; keep lock files in a folder only the caller can write.
@@ -1317,9 +1326,15 @@ fn fs_lock(path: const u8[:]) -> i64 {
         // FILE_ATTRIBUTE_NORMAL.
         let h = CreateFileW(w, 3221225472 | 65536, 7, sa, 4, 2097152 | 128, 0);
         let e = GetLastError();
+        let pending = h == 18446744073709551615 && e == 5 && delete_pending();
         heap_free(w);
         heap_free(sa);
         LocalFree(sd);
+        if pending {
+            // Another process is deleting the file at this name: its name goes once that handle closes.
+            Sleep(1);
+            continue;
+        }
         if h == 18446744073709551615 { return failure(e as i32); }
         let a = handle_attrs(h);
         if a == 4294967295 || a & (FILE_ATTRIBUTE_REPARSE | FILE_ATTRIBUTE_DIRECTORY) != 0 {
