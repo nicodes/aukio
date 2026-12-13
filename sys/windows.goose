@@ -1175,8 +1175,10 @@ fn long_path(path: const u8[:]) -> u64 {
         if !long_dir(dir, all) { return 0; }
         utf16_bytes(base, all);
     } else {
+        // A path with no last component (`C:`, `\\?\C:`) may still resolve to a root (`C:` when that drive's current
+        // folder is its root): kept as `long_dir` ends it, with its separator, as above; anything else drops it.
         if !long_dir(path, all) { return 0; }
-        all.resize(all.len - 2);
+        if !aukio::detail_win_root_wide(all[..]) { all.resize(all.len - 2); }
     }
     return heap_wide(all);
 }

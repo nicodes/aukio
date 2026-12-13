@@ -16,6 +16,7 @@ namespace. A bounded folder listing of a thousand names, and links, files and no
 integration`.
 """
 
+import ctypes
 import hashlib
 import os
 import shutil
@@ -574,6 +575,27 @@ def system_folders(tool):
             print(f"fs: path_owner: the administrative share is not reachable here ({got})")
         elif got != c_root and got[1] != "Unknown":
             wrong.append((share, got, c_root))
+        # The same root by its device name in the GLOBALROOT namespace (as shadow copies are named).
+        device = ctypes.create_unicode_buffer(1024)
+        if ctypes.windll.kernel32.QueryDosDeviceW(drive.rstrip("\\"), device, 1024):
+            form = "\\\\?\\GLOBALROOT" + device.value + "\\"
+            got = owner_line(tool, form)
+            print(f"fs: path_owner {form}: {got}")
+            if got != c_root:
+                wrong.append((form, got, c_root))
+        # Device-namespace paths that are not roots are opened as they are: a disk is a device, not a folder.
+        disk = "\\\\.\\PhysicalDrive0"
+        print(f"fs: path_owner {disk}: {owner_line(tool, disk)}")
+        # Drive-relative `C:`: the drive's current folder, its root or a folder below (here the process's own).
+        if len(tool.command) == 1:
+            for folder in (drive, os.environ["TEMP"]):
+                line = subprocess.run([tool.command[0], "owner", drive.rstrip("\\")], cwd=folder, capture_output=True,
+                                      text=True).stdout.strip()
+                print(f"fs: path_owner {drive.rstrip(chr(92))} in {folder}: {line}")
+                want = c_root if folder == drive else owner_line(tool, folder)
+                if not line.startswith("owner: Err.Ok ") or tuple(
+                        [line.split()[2].split(".")[1], line.split()[3].split(".")[1], line.split()[4] == "true"]) != want:
+                    wrong.append((drive.rstrip("\\"), folder, line, want))
         for path in (drive, os.path.join(root, "Temp")):
             listed = subprocess.run(["icacls", path], capture_output=True, text=True).stdout
             print(f"fs: icacls {path}:\n{listed}")

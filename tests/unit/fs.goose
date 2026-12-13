@@ -183,8 +183,20 @@ fn main() {
                  "\\\\server", "\\\\server\\share\\x", "\\\\?\\C:\\", "\\\\?\\C:", "\\\\.\\C:\\",
                  "\\\\?\\UNC\\server\\share\\", "\\\\?\\UNC\\server", "\\\\?\\Volume{1234-5678}\\",
                  "\\\\?\\Volume{1234-5678}", "\\\\?\\Volume{1234-5678}\\x", "\\\\?\\GLOBALROOT\\Device",
+                 "\\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy3\\", "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume3",
+                 "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume3\\x", "\\\\.\\PhysicalDrive0",
                  "\\\\server\\\\share", ""] {
         print("windows root '", path, "': ", aukio::detail_win_root(path));
+    }
+    // `C:` resolved by GetFullPathNameW (here given, in UTF-16, as `long_dir` ends it): with the drive's current
+    // folder at its root it is `\\?\C:\` and keeps its separator; elsewhere it is a folder below and drops it.
+    for full in ["\\\\?\\C:\\", "\\\\?\\C:\\work\\", "\\\\?\\UNC\\server\\share\\", "\\\\?\\Volume{\xc3\xa9}\\"] {
+        var wide: u8[>..] = [];
+        for c in full {
+            wide.push(c);
+            wide.push(0);
+        }
+        print("windows resolved root '", full, "': ", aukio::detail_win_root_wide(wide[..]));
     }
     var link_out: u8[>..] = [];
     print("read_link of no path: ", aukio::read_link("", link_out), " ", aukio::read_link("a/.", link_out), " ",

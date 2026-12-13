@@ -505,9 +505,9 @@ fn aukio::detail_owner_info(r: i64) -> aukio::OwnerInfo {
 var detail_fs_type_test: i64 = 0;
 
 // Whether Windows path `path` names only a root folder, trailing separators aside: `\`, `X:\`, `\\server\share`,
-// `\\?\X:\`, `\\.\X:\`, `\\?\UNC\server\share` or `\\?\Volume{...}` (either separator). Such a root is opened with its
-// trailing backslash: without it, `\\?\X:` and `\\?\Volume{...}` name the volume device, and a share is not its root
-// folder.
+// `\\?\X:\`, `\\.\X:\`, `\\?\UNC\server\share`, `\\?\Volume{...}` or `\\?\GLOBALROOT\Device\<name>` (either separator).
+// Such a root is opened with its trailing backslash: without it, `\\?\X:`, `\\?\Volume{...}` and a `GLOBALROOT` device
+// name the volume device, and a share is not its root folder. Other device-namespace paths are not roots.
 fn aukio::detail_win_root(path: const u8[:]) -> bool {
     var end = path.len;
     while end > 1 && (path[end - 1] == '/' || path[end - 1] == '\\') { end -= 1; }
@@ -524,9 +524,25 @@ fn aukio::detail_win_root(path: const u8[:]) -> bool {
             return true;
         }
         if rest.len > 4 && (rest[..4] == "UNC\\" || rest[..4] == "UNC/") { return detail_win_names(rest[4..]) == 2; }
+        if rest.len > 18 && (rest[..18] == "GLOBALROOT\\Device\\" || rest[..18] == "GLOBALROOT/Device/") {
+            return detail_win_names(rest[18..]) == 1;
+        }
         return false;
     }
     return detail_win_names(p[2..]) == 2;
+}
+
+// `aukio::detail_win_root` for a path in UTF-16 (little-endian bytes), such as the whole path `GetFullPathNameW`
+// resolved: whether it names a root and so keeps its trailing separator. Units outside ASCII count as a name's
+// character; an odd byte at the end is ignored.
+fn aukio::detail_win_root_wide(path: const u8[:]) -> bool {
+    var narrow: u8[>..] = [];
+    var k = 0;
+    while k + 1 < path.len {
+        narrow.push(if path[k + 1] == 0 && path[k] < 128 && path[k] != 0 { path[k] } else { 'x' });
+        k += 2;
+    }
+    return aukio::detail_win_root(narrow[..]);
 }
 
 fn detail_win_sep(c: u8) -> bool { return c == '/' || c == '\\'; }

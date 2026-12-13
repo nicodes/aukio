@@ -92,8 +92,16 @@ windows root '\\?\Volume{1234-5678}\': true
 windows root '\\?\Volume{1234-5678}': true
 windows root '\\?\Volume{1234-5678}\x': false
 windows root '\\?\GLOBALROOT\Device': false
+windows root '\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy3\': true
+windows root '\\?\GLOBALROOT\Device\HarddiskVolume3': true
+windows root '\\?\GLOBALROOT\Device\HarddiskVolume3\x': false
+windows root '\\.\PhysicalDrive0': false
 windows root '\\server\\share': false
 windows root '': false
+windows resolved root '\\?\C:\': true
+windows resolved root '\\?\C:\work\': false
+windows resolved root '\\?\UNC\server\share\': true
+windows resolved root '\\?\Volume{é}\': true
 read_link of no path: Err.Invalid Err.Invalid Err.Invalid 0
 read of a folder never opened: Err.Invalid Err.Invalid Err.Invalid
 close of a folder never opened: -1 0
