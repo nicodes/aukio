@@ -1161,19 +1161,22 @@ fn split(path: const u8[:], dir: u8[>..]&, base: u8[>..]&) -> bool {
     return true;
 }
 
-// The whole `\\?\` path of `path` in the heap, NUL-terminated, or 0. A drive's root keeps its backslash (`\\?\C:\`).
+// The whole `\\?\` path of `path` in the heap, NUL-terminated, or 0. A root (`aukio::detail_win_root`) keeps its
+// trailing backslash.
 fn long_path(path: const u8[:]) -> u64 {
     var dir:  u8[>..] = [];
     var base: u8[>..] = [];
     var all:  u8[>..] = [];
-    if split(path, dir, base) {
+    if aukio::detail_win_root(path) {
+        // A root keeps its trailing backslash (`long_dir` ends with one): without it `\\?\C:` and
+        // `\\?\Volume{...}` name the volume device, and a share is not its root folder.
+        if !long_dir(path, all) { return 0; }
+    } else if split(path, dir, base) {
         if !long_dir(dir, all) { return 0; }
         utf16_bytes(base, all);
     } else {
         if !long_dir(path, all) { return 0; }
-        // Without the trailing backslash, except after a drive: `\\?\C:` names the volume device, not its root folder.
-        let l = all.len;
-        if !(l >= 4 && all[l - 4] == ':' && all[l - 3] == 0) { all.resize(l - 2); }
+        all.resize(all.len - 2);
     }
     return heap_wide(all);
 }

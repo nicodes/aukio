@@ -170,6 +170,22 @@ fn main() {
     var cut_out: u8[>..] = [];
     print("reparse cut: ", aukio::detail_reparse_target(cut[..cut.len - 2], cut_out), " ",
           aukio::detail_reparse_target(cut[..12], cut_out), " '", cut_out[..], "'");
+    // Linux uid maps: the initial namespace's, root mapped to root with a short count, a rootless container's (0 to a
+    // subordinate uid), one without 0, padded columns, and out of form.
+    print("uid map root: ", aukio::detail_uid_map_root("         0          0 4294967295\n"), " ",
+          aukio::detail_uid_map_root("0 0 1\n1000 1000 1\n"), " ",
+          aukio::detail_uid_map_root("         0     100001          1\n      1000       1000          1\n"), " ",
+          aukio::detail_uid_map_root("1000 1000 1\n"), " ", aukio::detail_uid_map_root("0 0 0\n"), " ",
+          aukio::detail_uid_map_root("0 0\n"), " ", aukio::detail_uid_map_root("0 x 1\n"), " ",
+          aukio::detail_uid_map_root(""), " ", aukio::detail_uid_map_root("0 0 99999999999\n"));
+    // Windows roots, opened with their trailing backslash; anything with a name below a root is not one.
+    for path in ["\\", "/", "C:\\", "c:/", "C:", "C:\\x", "\\\\server\\share", "\\\\server\\share\\", "//server/share",
+                 "\\\\server", "\\\\server\\share\\x", "\\\\?\\C:\\", "\\\\?\\C:", "\\\\.\\C:\\",
+                 "\\\\?\\UNC\\server\\share\\", "\\\\?\\UNC\\server", "\\\\?\\Volume{1234-5678}\\",
+                 "\\\\?\\Volume{1234-5678}", "\\\\?\\Volume{1234-5678}\\x", "\\\\?\\GLOBALROOT\\Device",
+                 "\\\\server\\\\share", ""] {
+        print("windows root '", path, "': ", aukio::detail_win_root(path));
+    }
     var link_out: u8[>..] = [];
     print("read_link of no path: ", aukio::read_link("", link_out), " ", aukio::read_link("a/.", link_out), " ",
           aukio::read_link("a/..", link_out), " ", link_out.len);

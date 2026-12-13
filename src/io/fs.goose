@@ -293,7 +293,11 @@ struct OwnerInfo { err: Err, kind: PathKind, owner: Owner, sticky: bool = false 
 // `System` and `SystemShared` are the same test for an entry the system owns (uid 0 on Linux and macOS; SYSTEM, the
 // Administrators group or TrustedInstaller on Windows) in place of the caller: `System` when no one but the system and
 // the caller may write to it, `SystemShared` when someone else may. Any other owner is `Other`, whatever the
-// permissions. When the caller is root, root's entries are the caller's: `Private` or `Shared`.
+// permissions. When the caller is root, root's entries are the caller's: `Private` or `Shared`. On Linux uid 0 is the
+// system only in the initial user namespace (/proc/self/ns/user is the initial one on nsfs, and /proc/self/uid_map on
+// procfs maps 0 to 0); in any other, such as a rootless container whose 0 is an ordinary host user, or when that
+// cannot be read, an entry of uid 0 that is not the caller's is `Unknown`. The caller's own entries are judged the
+// same in any namespace.
 //
 // `sticky` says whether a folder whose owner is the caller or the system lets anyone else at most add entries to it,
 // not remove or rename those of others: on Linux and macOS when the folder has the sticky bit (S_ISVTX, as on `/tmp`:
@@ -499,6 +503,83 @@ fn aukio::detail_owner_info(r: i64) -> aukio::OwnerInfo {
 
 // For tests: when not zero, the Linux file-system type (`f_type`) `aukio::path_owner` uses instead of the real one.
 var detail_fs_type_test: i64 = 0;
+
+// Whether Windows path `path` names only a root folder, trailing separators aside: `\`, `X:\`, `\\server\share`,
+// `\\?\X:\`, `\\.\X:\`, `\\?\UNC\server\share` or `\\?\Volume{...}` (either separator). Such a root is opened with its
+// trailing backslash: without it, `\\?\X:` and `\\?\Volume{...}` name the volume device, and a share is not its root
+// folder.
+fn aukio::detail_win_root(path: const u8[:]) -> bool {
+    var end = path.len;
+    while end > 1 && (path[end - 1] == '/' || path[end - 1] == '\\') { end -= 1; }
+    let p = path[..end];
+    if p.len == 1 { return p[0] == '/' || p[0] == '\\'; }
+    if p.len == 2 && p[1] == ':' { return end < path.len && detail_drive_letter(p[0]); }
+    if p.len < 2 || !detail_win_sep(p[0]) || !detail_win_sep(p[1]) { return false; }
+    // `\\?\` and `\\.\` paths; else `\\server\share`.
+    if p.len >= 4 && (p[2] == '?' || p[2] == '.') && detail_win_sep(p[3]) {
+        let rest = p[4..];
+        if rest.len == 2 && rest[1] == ':' && detail_drive_letter(rest[0]) { return true; }
+        if rest.len > 8 && rest[..7] == "Volume{" && rest[rest.len - 1] == '}' {
+            for c in rest[7..rest.len - 1] { if detail_win_sep(c) { return false; } }
+            return true;
+        }
+        if rest.len > 4 && (rest[..4] == "UNC\\" || rest[..4] == "UNC/") { return detail_win_names(rest[4..]) == 2; }
+        return false;
+    }
+    return detail_win_names(p[2..]) == 2;
+}
+
+fn detail_win_sep(c: u8) -> bool { return c == '/' || c == '\\'; }
+
+fn detail_drive_letter(c: u8) -> bool { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+
+// How many names `text` holds between single separators, or -1 when one is empty (two separators in a row, or one at
+// either end).
+fn detail_win_names(text: const u8[:]) -> i64 {
+    if text.len == 0 { return -1; }
+    var n = 1;
+    var run = 0;
+    for c in text {
+        if detail_win_sep(c) {
+            if run == 0 { return -1; }
+            n += 1;
+            run = 0;
+        } else {
+            run += 1;
+        }
+    }
+    return if run == 0 { -1 } else { n };
+}
+
+// Whether a Linux `uid_map` (lines of inner start, outer start and count) maps uid 0 to uid 0: its line that starts at
+// inner 0 starts at outer 0 with a count of at least 1. False for a map out of form.
+fn aukio::detail_uid_map_root(map: const u8[:]) -> bool {
+    var root = false;
+    var good = true;
+    each_split(map, '\n') {
+        var nums: i64[3] = [0; 3];
+        var n = 0;
+        var digits = 0;
+        var k = 0;
+        while k <= it.len {
+            let c = if k < it.len { it[k] } else { ' ' };
+            if c >= '0' && c <= '9' {
+                if n < 3 { nums[n] = nums[n] * 10 + (c - '0'); }
+                digits += 1;
+                if digits > 10 { good = false; }
+            } else if c == ' ' || c == '\t' {
+                if digits > 0 { n += 1; }
+                digits = 0;
+            } else {
+                good = false;
+            }
+            k += 1;
+        }
+        if n != 0 && n != 3 { good = false; }
+        if n == 3 && nums[0] == 0 && nums[1] == 0 && nums[2] >= 1 { root = true; }
+    };
+    return good && root;
+}
 
 // Whether Linux file-system type `magic` (`statfs.f_type`) is a local POSIX file system whose owners and modes are its
 // own: ext2/3/4, xfs, btrfs, tmpfs, f2fs, zfs and bcachefs. Not overlayfs: it reports the owners and modes of its

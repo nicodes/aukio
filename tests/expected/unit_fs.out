@@ -71,6 +71,29 @@ reparse 2684354572 1: -8 ''
 reparse 2684354572 1: -8 ''
 reparse 2684354572 1: 0 bytes 195 169 240 159 152 128 
 reparse cut: -8 -8 ''
+uid map root: true true false false false false false false false
+windows root '\': true
+windows root '/': true
+windows root 'C:\': true
+windows root 'c:/': true
+windows root 'C:': false
+windows root 'C:\x': false
+windows root '\\server\share': true
+windows root '\\server\share\': true
+windows root '//server/share': true
+windows root '\\server': false
+windows root '\\server\share\x': false
+windows root '\\?\C:\': true
+windows root '\\?\C:': true
+windows root '\\.\C:\': true
+windows root '\\?\UNC\server\share\': true
+windows root '\\?\UNC\server': false
+windows root '\\?\Volume{1234-5678}\': true
+windows root '\\?\Volume{1234-5678}': true
+windows root '\\?\Volume{1234-5678}\x': false
+windows root '\\?\GLOBALROOT\Device': false
+windows root '\\server\\share': false
+windows root '': false
 read_link of no path: Err.Invalid Err.Invalid Err.Invalid 0
 read of a folder never opened: Err.Invalid Err.Invalid Err.Invalid
 close of a folder never opened: -1 0

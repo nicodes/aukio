@@ -1370,6 +1370,10 @@ fn fs_owner(path: const u8[:]) -> i64 {
         let mine = uid == geteuid();
         if !mine && uid != 0 {
             own = aukio::detail_OWN_OTHER;
+        } else if !mine && !initial_user_namespace() {
+            // Uid 0 is the system only in the initial user namespace; in any other (a rootless container) it is
+            // whoever that namespace maps to 0, an ordinary user of the host.
+            own = aukio::detail_OWN_UNKNOWN;
         } else {
             // The same test for the caller's own and for root's: no write bit for group or others (S_IWGRP |
             // S_IWOTH), and for a folder no default access list that lets anyone else write.
@@ -1386,6 +1390,44 @@ fn fs_owner(path: const u8[:]) -> i64 {
     }
     close(fd);
     return kind * 16 + own + (if sticky && own != aukio::detail_OWN_UNKNOWN { aukio::detail_OWN_STICKY } else { 0 });
+}
+
+// Whether this process runs in the initial user namespace, where uid 0 is the real root: /proc/self/ns/user is the
+// initial namespace's file (nsfs, inode PROC_USER_INIT_INO 0xEFFFFFFD), and /proc/self/uid_map, on procfs, maps 0 to
+// 0 (`aukio::detail_uid_map_root`). False when either cannot be read or is not on the file system it must be on: a
+// /proc that is not the kernel's (a tmpfs or folders mounted over it) cannot pass either check, and only a process
+// with mount rights in this process's own namespaces could bind another real nsfs or procfs file there. A namespace
+// nested in one whose 0 is the real root (its map reads 0 0 relative to its parent) fails the first check, so it
+// counts as not initial: its uid 0 is then `Unknown`, never `System`. Read on every call, not cached: a process may
+// move to another user namespace (`unshare`, `setns`), though a namespace's map never changes once written.
+fn initial_user_namespace() -> bool {
+    var name: u8[>..] = [];
+    name.append("/proc/self/ns/user");
+    name.push(0);
+    // O_PATH | O_CLOEXEC: the namespace file the magic link names.
+    let ns = fs_open(name[0], 2097152 | 524288, 0);
+    if ns < 0 { return false; }
+    var magic: i64 = 0;
+    let ok = fstatfs(ns, statfs_buf) == 0 && stat_fd(ns) == 0;
+    if ok { for i in 4 { magic = magic | ((statfs_buf[i] as i64) << (8 * i)); } }
+    let inode = stat_ino();
+    close(ns);
+    // NSFS_MAGIC.
+    if !ok || magic != 1853056627 || inode != 4026531837 { return false; }
+    name.clear();
+    name.append("/proc/self/uid_map");
+    name.push(0);
+    let f = fs_open(name[0], 524288, 0);
+    if f < 0 { return false; }
+    magic = 0;
+    let on_proc = fstatfs(f, statfs_buf) == 0;
+    if on_proc { for i in 4 { magic = magic | ((statfs_buf[i] as i64) << (8 * i)); } }
+    var buf: u8[256] = [0; 256];
+    let n = read_buf(f, buf[0], 256);
+    close(f);
+    // PROC_SUPER_MAGIC; a map that fills the buffer is not read.
+    if !on_proc || magic != 40864 || n <= 0 || n >= 256 { return false; }
+    return aukio::detail_uid_map_root(buf[..n]);
 }
 
 var statfs_buf: u8[128] = [0; 128];

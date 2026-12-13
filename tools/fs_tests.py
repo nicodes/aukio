@@ -555,6 +555,25 @@ def system_folders(tool):
         full = any(l.strip().endswith("BUILTIN\\Users:(F)") for l in listed.splitlines())
         if isinstance(got, str) or got[:2] not in (("Folder", "Shared"), SS) or (full and got[2]):
             wrong.append((temp, got))
+        # The system drive's root by its volume GUID, and through the administrative share: the same root folder, so
+        # the same verdict as `C:\` (never the volume device's, nor the share's without its root).
+        c_root = owner_line(tool, drive)
+        guid = subprocess.run(["mountvol", drive, "/L"], capture_output=True, text=True).stdout.strip()
+        if guid.startswith("\\\\?\\Volume{"):
+            for form in (guid, guid.rstrip("\\")):
+                got = owner_line(tool, form)
+                print(f"fs: path_owner {form}: {got}")
+                if got != c_root:
+                    wrong.append((form, got, c_root))
+        else:
+            wrong.append(("mountvol", guid))
+        share = "\\\\localhost\\" + drive[0] + "$\\"
+        got = owner_line(tool, share)
+        print(f"fs: path_owner {share}: {got}")
+        if isinstance(got, str):
+            print(f"fs: path_owner: the administrative share is not reachable here ({got})")
+        elif got != c_root and got[1] != "Unknown":
+            wrong.append((share, got, c_root))
         for path in (drive, os.path.join(root, "Temp")):
             listed = subprocess.run(["icacls", path], capture_output=True, text=True).stdout
             print(f"fs: icacls {path}:\n{listed}")
@@ -711,6 +730,55 @@ def linux_owners(tool, tree, made, owner):
     else:
         print("ok fs: path_owner: unmapped user namespace skipped (no native build or no unshare -U)")
     mounted_owners(tool, tree)
+    namespace_root(tool)
+
+
+def namespace_root(tool):
+    """Linux: uid 0 is the system only in the initial user namespace. In a namespace whose 0 is an ordinary host user
+    (a rootless container), a caller at another uid sees that root's folder and file as Unknown, not System; the
+    namespace root's own view of them stays Private."""
+    if len(tool.command) != 1 or not shutil.which("setpriv"):
+        print("ok fs: path_owner in a user namespace skipped (no native build or no setpriv)")
+        return
+    # Everything under a 0755 folder in /tmp, so that the namespace's other users can reach the tool.
+    stage = Path(tempfile.mkdtemp(prefix="aukio-nsroot-", dir="/tmp"))
+    os.chmod(stage, 0o755)
+    try:
+        binary = stage / "fs"
+        shutil.copy2(tool.command[0], binary)
+        os.chmod(binary, 0o755)
+        folder = stage / "theirs"
+        as_inner = lambda uid: f"setpriv --reuid={uid} --regid={uid} --clear-groups"
+        script = (f"{as_inner(0)} sh -c \"mkdir -m 755 '{folder}' && touch '{folder}/f' && chmod 644 '{folder}/f'\" && "
+                  f"{as_inner(0)} '{binary}' owner '{folder}' && "
+                  f"{as_inner(1000)} '{binary}' owner '{folder}' && {as_inner(1000)} '{binary}' owner '{folder}/f' && "
+                  f"{as_inner(1000)} '{binary}' owner /")
+        if subprocess.run(["unshare", "--map-root-user", "--map-auto", "true"], capture_output=True).returncode == 0:
+            # Inner 0 is the caller, inner 1000 one of its subordinate uids.
+            how = ["unshare", "--map-root-user", "--map-auto", "sh", "-c"]
+        elif subprocess.run(["sudo", "-n", "unshare", "--user", "--map-users=0:100001:1", "--map-users=1000:101000:1",
+                             "--map-groups=0:100001:1", "--map-groups=1000:101000:1", "true"],
+                            capture_output=True).returncode == 0:
+            # Made by root: inner 0 is host 100001, inner 1000 host 101000, neither of them root.
+            how = ["sudo", "-n", "unshare", "--user", "--map-users=0:100001:1", "--map-users=1000:101000:1",
+                   "--map-groups=0:100001:1", "--map-groups=1000:101000:1", "sh", "-c"]
+        else:
+            print("ok fs: path_owner in a user namespace skipped (no mapped user namespace allowed)")
+            return
+        done = subprocess.run([*how, script], capture_output=True, text=True)
+        lines = done.stdout.strip().splitlines()
+        assert done.returncode == 0 and len(lines) == 4, (done.stdout, done.stderr)
+        assert lines[0] == "owner: Err.Ok PathKind.Folder Owner.Private false", lines
+        assert lines[1] == "owner: Err.Ok PathKind.Folder Owner.Unknown false", lines
+        assert lines[2] == "owner: Err.Ok PathKind.File Owner.Unknown false", lines
+        # The host's root folder, whose owner the namespace does not map: another owner's, never the system's.
+        assert lines[3] in ("owner: Err.Ok PathKind.Folder Owner.Other false",
+                            "owner: Err.Ok PathKind.Folder Owner.Unknown false"), lines
+        print(f"ok fs: path_owner: in a user namespace ({how[0]}), its root's folder and file are Unknown to another "
+              f"user, Private to that root; the host's / is {lines[3].split('.')[-1].split()[0]}")
+    finally:
+        subprocess.run(["sudo", "-n", "rm", "-rf", str(stage)], capture_output=True)
+        shutil.rmtree(stage, ignore_errors=True)
 
 
 def mounted_owners(tool, tree):
@@ -749,8 +817,10 @@ def mounted_owners(tool, tree):
     script = (f"mount -t overlay overlay -o lowerdir='{base}/low',upperdir='{base}/up',workdir='{base}/work' "
               f"'{base}/merged' && echo \"overlay $({tool_run} owner '{base}/merged/f')\" && "
               f"echo \"real-proc $({tool_run} owner '{base}/acl')\" && "
+              f"echo \"root-proc $({tool_run} owner /usr)\" && "
               f"mount -t tmpfs none /proc && for n in 3 4 5 6 7 8 9 10; do mkdir -p /proc/self/fd/$n; done && "
-              f"echo \"fake-proc $({tool_run} owner '{base}/acl')\"")
+              f"echo \"fake-proc $({tool_run} owner '{base}/acl')\" && "
+              f"echo \"root-real $({tool_run} owner /usr)\"")
     done = subprocess.run([*how, script], capture_output=True, text=True)
     lines = dict(l.split(" ", 1) for l in done.stdout.splitlines() if " " in l)
     try:
@@ -758,13 +828,19 @@ def mounted_owners(tool, tree):
         assert lines.get("overlay") == "owner: Err.Ok PathKind.File Owner.Unknown false", lines
         assert lines.get("real-proc") == "owner: Err.Ok PathKind.Folder Owner.Shared false", lines
         assert lines.get("fake-proc") == "owner: Err.Ok PathKind.Folder Owner.Unknown false", lines
+        # Root's /usr: the system's in the initial user namespace (sudo), another owner's in the caller's own (the
+        # host's root is not mapped there); with a fake /proc the namespace cannot be shown to be the initial one.
+        want_root = "System" if how[0] == "sudo" else "Other"
+        assert lines.get("root-proc") == f"owner: Err.Ok PathKind.Folder Owner.{want_root} false", lines
+        assert lines.get("root-real") == f"owner: Err.Ok PathKind.Folder Owner.{'Unknown' if how[0] == 'sudo' else 'Other'} false", lines
     finally:
         os.chmod(base / "acl", 0o700)
         if how[0] == "sudo":
             # The overlay's work folder holds a folder the kernel made as root.
             subprocess.run(["sudo", "-n", "rm", "-rf", str(base / "work")], check=False)
     print(f"ok fs: path_owner: an overlay of the caller's own folders is Unknown; a default access list read through "
-          f"/proc counts, and a /proc that is not the real one gives Unknown (in a mount namespace, by {how[0]})")
+          f"/proc counts, and a /proc that is not the real one gives Unknown, for root's folders too (in a mount namespace, "
+          f"by {how[0]})")
 
 
 def listing(tool, base, victim):
