@@ -80,6 +80,19 @@ extern "aukio_libc" {
     fn sigaction_get(sig: i32, act: u64, old: u8[152]&) -> i32 = "sigaction";
     fn getrlimit(resource: i32, limit: u64[2]&) -> i32;
     fn access(path: const u8&, mode: i32) -> i32;
+    // The file-system primitives (3.18). `openat` and `open` take a mode only with O_CREAT; a fixed last argument
+    // works on both Linux ABIs (draft 11). `fstatat` is the raw system call, since a C library before glibc 2.33 has no
+    // `fstatat` symbol.
+    fn fs_openat(dirfd: i32, name: const u8&, flags: i32, mode: u32) -> i32 = "openat";
+    fn fs_open(path: const u8&, flags: i32, mode: u32) -> i32 = "open";
+    fn fs_stat(nr: i64, dirfd: i64, name: const u8&, buf: u8[144]&, flags: i64) -> i64 = "syscall";
+    fn unlinkat(dirfd: i32, name: const u8&, flags: i32) -> i32;
+    fn mkdir(path: const u8&, mode: u32) -> i32;
+    fn fchmod(fd: i32, mode: u32) -> i32;
+    fn flock(fd: i32, op: i32) -> i32;
+    fn geteuid() -> u32;
+    fn umask(mask: u32) -> u32;
+    fn lseek(fd: i32, off: i64, whence: i32) -> i64;
 }
 // `dlsym` finds the address of the C library's `environ`, which a child's environment starts from. It is in libc from
 // glibc 2.34 and in libdl before; libdl.so.2 exists in both and resolves it either way.
@@ -961,10 +974,10 @@ var child_old:  u8[128] = [0; 128];
 // /proc/self/fd read with the raw getdents64 system call into memory made before the fork, or, without /proc or when
 // the listing cannot be read to its end, one by one up to the descriptor limit.
 fn cloexec_rest(targets: const u8[:], proc_path: u64, dirents: u64, limit: i64) {
-    // O_RDONLY | O_DIRECTORY | O_CLOEXEC.
     // When the listing cannot be read to its end (getdents64 fails at once or partway), the bounded loop below marks
-    // every number instead.
-    let dfd = open_at(proc_path, 65536 | 524288);
+    // every number instead. O_RDONLY | O_DIRECTORY | O_CLOEXEC, where O_DIRECTORY is 0x10000 on x86-64 and 0x4000 on
+    // arm64.
+    let dfd = open_at(proc_path, (if record == 12 { 65536 } else { 16384 }) | 524288);
     if dfd >= 0 {
         let nr: i64 = if record == 12 { 217 } else { 61 };
         var head:     u8[48] = [0; 48];
@@ -1158,3 +1171,239 @@ fn reap_orphans() {
         }
     }
 }
+
+// ---- file system (3.18) ----
+//
+// The primitives under `aukio::path_kind`, `aukio::create_private_dir`, `aukio::remove_tree` and `aukio::try_lock_file`.
+// Every entry below a removal's root is reached relative to an open folder descriptor: `openat` with O_NOFOLLOW and
+// O_DIRECTORY, so a link is never followed and only a folder is entered; `unlinkat` removes an entry by name, which
+// for a link removes the link. These calls work without `init`, so the machine is found here too.
+
+// 1 on x86-64, 2 on arm64, 0 until known: the open flags and the `stat` layout differ.
+var fs_arch:  i64      = 0;
+var stat_buf: u8[144]  = [0; 144];
+var name_buf: u8[4097] = [0; 4097];
+// The getdents64 buffer, made once.
+var dents: u64 = 0;
+let DENTS:    i64 = 32768;
+let AT_FDCWD: i64 = -100;
+
+fn fs_x86() -> bool {
+    if fs_arch == 0 {
+        var u: u8[1600] = [0; 1600];
+        uname(u);
+        let m = u[260];
+        fs_arch = if m == 120 || m == 105 { 1 } else { 2 };
+    }
+    return fs_arch == 1;
+}
+
+fn o_directory() -> i32 { return if fs_x86() { 65536 } else { 16384 }; }
+fn o_nofollow() -> i32 { return if fs_x86() { 131072 } else { 32768 }; }
+// O_CLOEXEC | O_NONBLOCK (a special file never blocks an open).
+fn o_common() -> i32 { return 524288 | 2048; }
+
+// `text` with a NUL after it in `name_buf`; false when it does not fit.
+fn cstr(text: const u8[:]) -> bool {
+    if text.len >= 4097 { return false; }
+    for k in text.len { name_buf[k] = text[k]; }
+    name_buf[text.len] = 0;
+    return true;
+}
+
+// `fstatat(dirfd, name_buf, flags)` into `stat_buf`: zero or the failure.
+fn stat_name(dirfd: i64, flags: i64) -> i64 {
+    let nr: i64 = if fs_x86() { 262 } else { 79 };
+    if fs_stat(nr, dirfd, name_buf[0], stat_buf, flags) < 0 { return failure(errno()); }
+    return 0;
+}
+
+// `fstat(fd)` into `stat_buf` (AT_EMPTY_PATH).
+fn stat_fd(fd: i64) -> i64 {
+    name_buf[0] = 0;
+    return stat_name(fd, 4096);
+}
+
+fn stat_u32(off: i64) -> u32 { var v: u32 = 0; for i in 4 { v = v | ((stat_buf[off + i] as u32) << (8 * i)); } return v; }
+fn stat_mode() -> u32 { return stat_u32(if fs_x86() { 24 } else { 16 }); }
+fn stat_uid() -> u32 { return stat_u32(if fs_x86() { 28 } else { 24 }); }
+fn stat_dev() -> u64 { var v: u64 = 0; for i in 8 { v = v | ((stat_buf[i] as u64) << (8 * i)); } return v; }
+
+// The kind code of a `st_mode`: 1 file, 2 folder, 3 link, 4 anything else.
+fn kind_of(mode: u32) -> i64 {
+    let t = mode & 61440;
+    if t == 32768 { return 1; }
+    if t == 16384 { return 2; }
+    if t == 40960 { return 3; }
+    return 4;
+}
+
+// The kind of what is at `path`, not following a final link: 0 nothing (ENOENT, ENOTDIR), 1 to 4 as `kind_of`, or
+// the failure.
+fn fs_kind(path: const u8[:]) -> i64 {
+    if !cstr(path) { return failure(36); }
+    let r = stat_name(AT_FDCWD, 256);
+    if r < 0 {
+        let e = (-1000 - r) as i32;
+        if e == 2 || e == 20 { return 0; }
+        return r;
+    }
+    return kind_of(stat_mode());
+}
+
+// Creates one folder at `path` with mode exactly 0700: 0, the system's code (positive) when something was already
+// there, or the failure. `mkdir` runs under a umask of 077 for that one call (restored at once), so the folder is 0700
+// from its first moment, whatever the program's umask; a umask that removed the owner's own bits would otherwise make
+// a folder its owner cannot open. Another thread creating a file during that call gets a umask of 077 too, which only
+// makes its file more private. The folder is then opened without following a link, checked to be a folder of the
+// effective user's, and given 0700 through that descriptor.
+fn fs_private_dir(path: const u8[:]) -> i64 {
+    if !cstr(path) { return failure(36); }
+    let old = umask(63);
+    let made = mkdir(name_buf[0], 448);
+    let e = errno();
+    umask(old);
+    if made < 0 {
+        if e == 17 { return 17; }
+        return failure(e);
+    }
+    let fd = fs_open(name_buf[0], o_directory() | o_nofollow() | o_common(), 0);
+    if fd < 0 { return failure(errno()); }
+    var r = stat_fd(fd);
+    if r == 0 && (kind_of(stat_mode()) != 2 || stat_uid() != geteuid()) { r = failure(1); }
+    if r == 0 && fchmod(fd, 448) < 0 { r = failure(errno()); }
+    close(fd);
+    return r;
+}
+
+// Opens or creates the lock file at `path` (O_NOFOLLOW, mode 0600 when new) and takes `flock(LOCK_EX | LOCK_NB)`: the
+// descriptor, -1 when another open file holds the lock, or the failure. Not a regular file: EINVAL.
+fn fs_lock(path: const u8[:]) -> i64 {
+    if !cstr(path) { return failure(36); }
+    // O_RDWR | O_CREAT.
+    let fd = fs_open(name_buf[0], 2 | 64 | o_nofollow() | o_common(), 384);
+    if fd < 0 { return failure(errno()); }
+    var r = stat_fd(fd);
+    if r == 0 && kind_of(stat_mode()) != 1 { r = failure(22); }
+    if r == 0 && flock(fd, 6) < 0 {
+        let e = errno();
+        r = if e == 11 { -1 } else { failure(e) };
+    }
+    if r < 0 {
+        close(fd);
+        return r;
+    }
+    return fd;
+}
+
+// Closes a descriptor of the file-system calls.
+fn fs_close(h: i64) { if h >= 0 { close(h as i32); } }
+
+// Opens the folder that holds the last component of `path` (following links, as any path) into `parent` and puts that
+// component into `name`: 0 or the failure. A path that is only slashes, or whose last component is `.` or `..`, is
+// EINVAL. Trailing slashes are ignored.
+fn fs_root(path: const u8[:], parent: i64&, name: u8[>..]&) -> i64 {
+    var end = path.len;
+    while end > 0 && path[end - 1] == '/' { end -= 1; }
+    if end == 0 { return failure(22); }
+    var cut = end;
+    while cut > 0 && path[cut - 1] != '/' { cut -= 1; }
+    let base = path[cut..end];
+    if (base.len == 1 && base[0] == '.') || (base.len == 2 && base[0] == '.' && base[1] == '.') { return failure(22); }
+    var ok = false;
+    if cut == 0 { ok = cstr("."); } else if cut == 1 { ok = cstr("/"); } else { ok = cstr(path[..cut - 1]); }
+    if !ok { return failure(36); }
+    let fd = fs_open(name_buf[0], o_directory() | o_common(), 0);
+    if fd < 0 { return failure(errno()); }
+    parent = fd;
+    name.clear();
+    name.append(base);
+    return 0;
+}
+
+// Opens entry `name` of folder `dir` as a folder, never following a link: the new descriptor, NOT_FOLDER (a link, a
+// file or anything else), GONE, OTHER_DEVICE (a folder on another device than `device`), or the failure.
+fn fs_enter(dir: i64, name: const u8[:], device: u64) -> i64 {
+    if !cstr(name) { return failure(36); }
+    let fd = fs_openat(dir as i32, name_buf[0], o_directory() | o_nofollow() | o_common(), 0);
+    if fd < 0 {
+        let e = errno();
+        if e == 40 || e == 20 { return aukio::detail_FS_NOT_FOLDER; }
+        if e == 2 { return aukio::detail_FS_GONE; }
+        return failure(e);
+    }
+    if device != aukio::detail_FS_ANY_DEVICE && (stat_fd(fd) != 0 || stat_dev() != device) {
+        close(fd);
+        return aukio::detail_FS_OTHER_DEVICE;
+    }
+    return fd;
+}
+
+// The device of an open folder.
+fn fs_device(h: i64) -> u64 {
+    if stat_fd(h) != 0 { return 0; }
+    return stat_dev();
+}
+
+// Removes entry `name` of folder `dir`, which is not a folder (a link is removed itself): 0, GONE, IS_FOLDER (a folder
+// is there now), or the failure.
+fn fs_unlink(dir: i64, name: const u8[:]) -> i64 {
+    if !cstr(name) { return failure(36); }
+    if unlinkat(dir as i32, name_buf[0], 0) == 0 { return 0; }
+    let e = errno();
+    if e == 2 { return aukio::detail_FS_GONE; }
+    if e == 21 { return aukio::detail_FS_IS_FOLDER; }
+    return failure(e);
+}
+
+// Closes folder `h` and removes the empty folder `name` of `parent`: 0, GONE, or the failure (ENOTEMPTY when
+// something was added, ENOTDIR when something else is there now; neither is removed).
+fn fs_rmdir(parent: i64, name: const u8[:], h: i64) -> i64 {
+    fs_close(h);
+    if !cstr(name) { return failure(36); }
+    // AT_REMOVEDIR.
+    if unlinkat(parent as i32, name_buf[0], 512) == 0 { return 0; }
+    let e = errno();
+    if e == 2 { return aukio::detail_FS_GONE; }
+    return failure(e);
+}
+
+// Appends the names in folder `dir` (not `.` and `..`) to `names`, with their start and end in `bounds`: 0 or the
+// failure. Reads from the start, with getdents64.
+fn fs_list(dir: i64, names: u8[>..]&, bounds: i64[>..]&) -> i64 {
+    if dents == 0 {
+        dents = malloc(DENTS as u64);
+        aukio::detail_require(dents != 0, "aukio: out of memory listing a folder");
+    }
+    if lseek(dir as i32, 0, 0) < 0 { return failure(errno()); }
+    let nr: i64 = if fs_x86() { 217 } else { 61 };
+    var rec: u8[512] = [0; 512];
+    loop {
+        let n = syscall3(nr, dir, dents as i64, DENTS);
+        if n < 0 { return failure(errno()); }
+        if n == 0 { return 0; }
+        var off: i64 = 0;
+        while off < n {
+            // struct linux_dirent64: d_ino, d_off, d_reclen (u16 at 16), d_type, d_name (at 19, NUL-terminated).
+            peek_bytes(rec[0], dents + (off as u64), 19);
+            let lo: i64 = rec[16];
+            let hi: i64 = rec[17];
+            let reclen = lo | (hi << 8);
+            if reclen < 20 || reclen > 512 { return failure(5); }
+            peek_bytes(rec[0], dents + (off as u64), reclen as u64);
+            var e = 19;
+            while e < reclen && rec[e] != 0 { e += 1; }
+            let nm = rec[19..e];
+            let dot = (nm.len == 1 && nm[0] == '.') || (nm.len == 2 && nm[0] == '.' && nm[1] == '.');
+            if !dot && nm.len > 0 {
+                bounds.push(names.len);
+                names.append(nm);
+                bounds.push(names.len);
+            }
+            off += reclen;
+        }
+    }
+}
+
+// A name as UTF-8 text, appended to `out`: names are bytes here already.
+fn fs_name_text(name: const u8[:], out: u8[>..]&) { out.append(name); }

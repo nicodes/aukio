@@ -77,6 +77,20 @@ extern "aukio_libc" {
     // `struct sigaction` on macOS: the handler, a 32-bit mask and the flags, 16 bytes.
     fn sigaction(sig: i32, act: u8[16]&, old: u64) -> i32;
     fn sigaction_get(sig: i32, act: u64, old: u8[16]&) -> i32 = "sigaction";
+    // The file-system primitives (3.18). `open` takes its mode as a variadic argument, bound like `fcntl_both`;
+    // `openat` is only called without O_CREAT, so it needs no mode.
+    fn open_both(path: const u8&, flags: i32, p2: i64, p3: i64, p4: i64, p5: i64, p6: i64, p7: i64, mode: i64) -> i32 = "open";
+    fn openat3(dirfd: i32, name: const u8&, flags: i32) -> i32 = "openat";
+    fn unlinkat(dirfd: i32, name: const u8&, flags: i32) -> i32;
+    fn mkdir(path: const u8&, mode: u16) -> i32;
+    fn umask(mask: u16) -> u16;
+    fn fchmod(fd: i32, mode: u16) -> i32;
+    fn flock(fd: i32, op: i32) -> i32;
+    fn geteuid() -> u32;
+    fn lseek(fd: i32, off: i64, whence: i32) -> i64;
+    fn getattrlistat(dirfd: i32, name: const u8&, attrs: u8[24]&, buf: u8[64]&, size: u64, options: u64) -> i32;
+    fn fgetattrlist(fd: i32, attrs: u8[24]&, buf: u8[64]&, size: u64, options: u32) -> i32;
+    fn getattrlistbulk(dirfd: i32, attrs: u8[24]&, buf: u64, size: u64, options: u64) -> i32;
 }
 
 // kqueue filters and flags.
@@ -1000,3 +1014,243 @@ fn reap_orphans() {
         }
     }
 }
+
+// ---- file system (3.18) ----
+//
+// The primitives under `aukio::path_kind`, `aukio::create_private_dir`, `aukio::remove_tree` and `aukio::try_lock_file`.
+// Every entry below a removal's root is reached relative to an open folder descriptor: `openat` with O_NOFOLLOW and
+// O_DIRECTORY, so a link is never followed and only a folder is entered; `unlinkat` removes an entry by name, which
+// for a link removes the link. Kinds, owners and devices come from `getattrlistat` and `fgetattrlist` and listings from
+// `getattrlistbulk` (macOS 10.10): one layout on every architecture, where `stat` and `readdir` have two on x86-64.
+
+// `struct attrlist`: five bitmaps after a count. Common attributes asked for: ATTR_CMN_DEVID (2), ATTR_CMN_OBJTYPE (8)
+// and ATTR_CMN_OWNERID (0x8000), returned in that order after a 32-bit length.
+var attr_info:  u8[24]   = [0; 24];
+var attr_names: u8[24]   = [0; 24];
+var attr_buf:   u8[64]   = [0; 64];
+var name_buf:   u8[1025] = [0; 1025];
+// The getattrlistbulk buffer, made once.
+var bulk: u64 = 0;
+let BULK:     i64 = 32768;
+let AT_FDCWD: i32 = -2;
+// O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK.
+let O_DIR_NOFOLLOW: i32 = 1048576 | 256 | 16777216 | 4;
+
+fn attr_list(a: u8[24]&, common: u32) {
+    for k in 24 { a[k] = 0; }
+    // ATTR_BIT_MAP_COUNT.
+    a[0] = 5;
+    for i in 4 { a[4 + i] = ((common >> (8 * i)) & 255) as! u8; }
+}
+
+fn attr_u32(off: i64) -> u32 { var v: u32 = 0; for i in 4 { v = v | ((attr_buf[off + i] as u32) << (8 * i)); } return v; }
+// The device, the object type and the owner of what `attr_buf` holds.
+fn attr_dev() -> u64 { return attr_u32(4); }
+fn attr_type() -> u32 { return attr_u32(8); }
+fn attr_uid() -> u32 { return attr_u32(12); }
+
+// The kind code of a `fsobj_type_t`: 1 file (VREG), 2 folder (VDIR), 3 link (VLNK), 4 anything else.
+fn kind_of(t: u32) -> i64 {
+    if t == 1 { return 1; }
+    if t == 2 { return 2; }
+    if t == 5 { return 3; }
+    return 4;
+}
+
+// `text` with a NUL after it in `name_buf`; false when it does not fit.
+fn cstr(text: const u8[:]) -> bool {
+    if text.len >= 1025 { return false; }
+    for k in text.len { name_buf[k] = text[k]; }
+    name_buf[text.len] = 0;
+    return true;
+}
+
+// The attributes of entry `name_buf` of folder `dirfd`, not following a final link (FSOPT_NOFOLLOW): 0 or the failure.
+fn info_at(dirfd: i32) -> i64 {
+    attr_list(attr_info, 2 | 8 | 32768);
+    if getattrlistat(dirfd, name_buf[0], attr_info, attr_buf, 64, 1) < 0 { return failure(errno()); }
+    return 0;
+}
+
+// The attributes of open descriptor `fd`.
+fn info_fd(fd: i32) -> i64 {
+    attr_list(attr_info, 2 | 8 | 32768);
+    if fgetattrlist(fd, attr_info, attr_buf, 64, 0) < 0 { return failure(errno()); }
+    return 0;
+}
+
+// The kind of what is at `path`, not following a final link: 0 nothing (ENOENT, ENOTDIR), 1 to 4 as `kind_of`, or
+// the failure.
+fn fs_kind(path: const u8[:]) -> i64 {
+    if !cstr(path) { return failure(63); }
+    let r = info_at(AT_FDCWD);
+    if r < 0 {
+        let e = (-1000 - r) as i32;
+        if e == 2 || e == 20 { return 0; }
+        return r;
+    }
+    return kind_of(attr_type());
+}
+
+// Creates one folder at `path` with mode exactly 0700 (see the Linux backend: `mkdir` under a umask of 077, then a
+// check through a descriptor opened without following a link, then `fchmod`): 0, the system's code (positive) when
+// something was already there, or the failure.
+fn fs_private_dir(path: const u8[:]) -> i64 {
+    if !cstr(path) { return failure(63); }
+    let old = umask(63);
+    let made = mkdir(name_buf[0], 448);
+    let e = errno();
+    umask(old);
+    if made < 0 {
+        if e == 17 { return 17; }
+        return failure(e);
+    }
+    let fd = open_dir(AT_FDCWD);
+    if fd < 0 { return failure(errno()); }
+    var r = info_fd(fd);
+    if r == 0 && (kind_of(attr_type()) != 2 || attr_uid() != geteuid()) { r = failure(1); }
+    if r == 0 && fchmod(fd, 448) < 0 { r = failure(errno()); }
+    close(fd);
+    return r;
+}
+
+// `openat(dirfd, name_buf, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)`.
+fn open_dir(dirfd: i32) -> i32 { return openat3(dirfd, name_buf[0], O_DIR_NOFOLLOW); }
+
+// Opens or creates the lock file at `path` (O_NOFOLLOW, mode 0600 when new) and takes `flock(LOCK_EX | LOCK_NB)`: the
+// descriptor, -1 when another open file holds the lock, or the failure. Not a regular file: EINVAL.
+fn fs_lock(path: const u8[:]) -> i64 {
+    if !cstr(path) { return failure(63); }
+    // O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK; the mode is variadic (see `fcntl_both`).
+    let flags: i64 = 2 | 512 | 256 | 16777216 | 4;
+    let fd = open_both(name_buf[0], flags as i32, 384, 0, 0, 0, 0, 0, 384);
+    if fd < 0 { return failure(errno()); }
+    var r = info_fd(fd);
+    if r == 0 && kind_of(attr_type()) != 1 { r = failure(22); }
+    if r == 0 && flock(fd, 6) < 0 {
+        let e = errno();
+        r = if e == 35 { -1 } else { failure(e) };
+    }
+    if r < 0 {
+        close(fd);
+        return r;
+    }
+    return fd;
+}
+
+// Closes a descriptor of the file-system calls.
+fn fs_close(h: i64) { if h >= 0 { close(h as i32); } }
+
+// Opens the folder that holds the last component of `path` into `parent` and puts that component into `name`: 0 or
+// the failure (see the Linux backend).
+fn fs_root(path: const u8[:], parent: i64&, name: u8[>..]&) -> i64 {
+    var end = path.len;
+    while end > 0 && path[end - 1] == '/' { end -= 1; }
+    if end == 0 { return failure(22); }
+    var cut = end;
+    while cut > 0 && path[cut - 1] != '/' { cut -= 1; }
+    let base = path[cut..end];
+    if (base.len == 1 && base[0] == '.') || (base.len == 2 && base[0] == '.' && base[1] == '.') { return failure(22); }
+    var ok = false;
+    if cut == 0 { ok = cstr("."); } else if cut == 1 { ok = cstr("/"); } else { ok = cstr(path[..cut - 1]); }
+    if !ok { return failure(63); }
+    // O_DIRECTORY | O_CLOEXEC: the parent components are followed.
+    let fd = openat3(AT_FDCWD, name_buf[0], 1048576 | 16777216);
+    if fd < 0 { return failure(errno()); }
+    parent = fd;
+    name.clear();
+    name.append(base);
+    return 0;
+}
+
+// Opens entry `name` of folder `dir` as a folder, never following a link: the descriptor, NOT_FOLDER, GONE,
+// OTHER_DEVICE, or the failure.
+fn fs_enter(dir: i64, name: const u8[:], device: u64) -> i64 {
+    if !cstr(name) { return failure(63); }
+    let fd = open_dir(dir as i32);
+    if fd < 0 {
+        let e = errno();
+        if e == 62 || e == 20 { return aukio::detail_FS_NOT_FOLDER; }
+        if e == 2 { return aukio::detail_FS_GONE; }
+        return failure(e);
+    }
+    if device != aukio::detail_FS_ANY_DEVICE && (info_fd(fd) != 0 || attr_dev() != device) {
+        close(fd);
+        return aukio::detail_FS_OTHER_DEVICE;
+    }
+    return fd;
+}
+
+// The device of an open folder.
+fn fs_device(h: i64) -> u64 {
+    if info_fd(h as i32) != 0 { return 0; }
+    return attr_dev();
+}
+
+// Removes entry `name` of folder `dir`, which is not a folder: 0, GONE, IS_FOLDER, or the failure. macOS answers EPERM
+// for a folder, so that is checked.
+fn fs_unlink(dir: i64, name: const u8[:]) -> i64 {
+    if !cstr(name) { return failure(63); }
+    if unlinkat(dir as i32, name_buf[0], 0) == 0 { return 0; }
+    let e = errno();
+    if e == 2 { return aukio::detail_FS_GONE; }
+    if e == 21 || e == 1 {
+        if info_at(dir as i32) == 0 && kind_of(attr_type()) == 2 { return aukio::detail_FS_IS_FOLDER; }
+    }
+    return failure(e);
+}
+
+// Closes folder `h` and removes the empty folder `name` of `parent`: 0, GONE, or the failure (ENOTEMPTY when
+// something was added, ENOTDIR when something else is there now; neither is removed).
+fn fs_rmdir(parent: i64, name: const u8[:], h: i64) -> i64 {
+    fs_close(h);
+    if !cstr(name) { return failure(63); }
+    // AT_REMOVEDIR.
+    if unlinkat(parent as i32, name_buf[0], 128) == 0 { return 0; }
+    let e = errno();
+    if e == 2 { return aukio::detail_FS_GONE; }
+    return failure(e);
+}
+
+// Appends the names in folder `dir` to `names` with their bounds: 0 or the failure. Reads from the start with
+// `getattrlistbulk`, which never lists `.` and `..`; each record is its length, the returned-attributes set (20
+// bytes), then the name's `attrreference_t` (an offset from itself and a length with the NUL).
+fn fs_list(dir: i64, names: u8[>..]&, bounds: i64[>..]&) -> i64 {
+    if bulk == 0 {
+        bulk = malloc(BULK as u64);
+        aukio::detail_require(bulk != 0, "aukio: out of memory listing a folder");
+    }
+    if lseek(dir as i32, 0, 0) < 0 { return failure(errno()); }
+    // ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME.
+    attr_list(attr_names, 2147483648 | 1);
+    var rec: u8[1100] = [0; 1100];
+    loop {
+        let n = getattrlistbulk(dir as i32, attr_names, bulk, BULK as u64, 0);
+        if n < 0 { return failure(errno()); }
+        if n == 0 { return 0; }
+        var off: u64 = 0;
+        for k in n {
+            peek_bytes(rec[0], bulk + off, 32);
+            var len: i64 = 0;
+            for i in 4 { len = len | ((rec[i] as i64) << (8 * i)); }
+            if len < 32 || len > 1100 { return failure(5); }
+            peek_bytes(rec[0], bulk + off, len as u64);
+            var at: i64 = 0;
+            for i in 4 { at = at | ((rec[24 + i] as i64) << (8 * i)); }
+            var nl: i64 = 0;
+            for i in 4 { nl = nl | ((rec[28 + i] as i64) << (8 * i)); }
+            let s = 24 + at;
+            var e = s;
+            while e < len && e < s + nl && rec[e] != 0 { e += 1; }
+            if e > s {
+                bounds.push(names.len);
+                names.append(rec[s..e]);
+                bounds.push(names.len);
+            }
+            off += len as u64;
+        }
+    }
+}
+
+// A name as UTF-8 text, appended to `out`: names are bytes here already.
+fn fs_name_text(name: const u8[:], out: u8[>..]&) { out.append(name); }

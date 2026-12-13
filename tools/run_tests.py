@@ -2,7 +2,7 @@
 
     python tools/run_tests.py unit          # examples, layout and platform programs
     python tools/run_tests.py security      # aborts and the platform generator's input checks
-    python tools/run_tests.py integration   # a consumer package importing Aukio, sockets, child processes and the terminal tests
+    python tools/run_tests.py integration   # a consumer package importing Aukio, sockets, child processes, the file-system primitives and the terminal tests
     python tools/run_tests.py timing        # the 60 Hz pacing test
     python tools/run_tests.py sim           # the seeded wake-protocol fuzzer
     python tools/run_tests.py check         # type-check every example and test program
@@ -142,7 +142,7 @@ def programs():
     for directory in ("tests/unit", "tests/sim", "tests/security", "tests/real"):
         found += sorted(str(path.relative_to(ROOT)).replace(os.sep, "/") for path in (ROOT / directory).glob("*.goose"))
     # The terminal programs bind their own system libraries, so only the one for this system is checked.
-    return found + ["tests/platform/main.goose", "tests/layout/app/main.goose", net_program(), PROCESS_PROGRAM] + [p for p in [terminal_program()] if (ROOT / p).exists()]
+    return found + ["tests/platform/main.goose", "tests/layout/app/main.goose", net_program(), PROCESS_PROGRAM, FS_PROGRAM] + [p for p in [terminal_program()] if (ROOT / p).exists()]
 
 
 def check():
@@ -426,6 +426,15 @@ def processes():
     print(f"ok {PROCESS_PROGRAM}")
 
 
+FS_PROGRAM = "tests/fs/main.goose"
+
+
+def filesystem():
+    """The file-system primitives against adversarial trees and lock holders (tools/fs_tests.py)."""
+    from fs_tests import filesystem as run_filesystem
+    run_filesystem(ROOT, goose_binary(), goose_env(), NATIVE, ensure_artifacts())
+
+
 def terminal():
     """A program waiting on a terminal, driven through a pseudo-terminal (Linux, macOS) or ConPTY (Windows)."""
     if os_name() not in TERMINAL_SYSTEMS:
@@ -477,7 +486,7 @@ def ensure_artifacts():
 
 
 def main(argv):
-    groups = {"unit": [unit], "security": [aborts, generator], "integration": [integration, network, processes, terminal], "check": [check], "sim": [sim],
+    groups = {"unit": [unit], "security": [aborts, generator], "integration": [integration, network, processes, filesystem, terminal], "check": [check], "sim": [sim],
               "timing": [timing]}
     if len(argv) != 2 or argv[1] not in groups:
         raise SystemExit(__doc__)
