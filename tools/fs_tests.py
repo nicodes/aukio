@@ -763,20 +763,21 @@ def namespace_root(tool):
             how = "unshare"
             done = subprocess.run(["unshare", "--map-root-user", "--map-auto", "sh", "-c", script], capture_output=True,
                                   text=True)
-        elif subprocess.run(["sudo", "-n", "unshare", "--user", "--map-users=0:100001:1", "--map-users=1000:101000:1",
-                             "--map-groups=0:100001:1", "--map-groups=1000:101000:1", "true"],
-                            capture_output=True).returncode == 0:
-            # Made by root: inner 0 is host 100001, inner 1000 host 101000, neither of them root. Host root makes the
-            # folder for host 100001; each view is a namespace of its own with the same map, entered by unshare at the
+        elif (tried := subprocess.run(["sudo", "-n", "unshare", "--user", "--map-users=0:100000:1001",
+                                       "--map-groups=0:100000:1001", "true"], capture_output=True,
+                                      text=True)).returncode == 0:
+            # Made by root: inner 0 to 1000 are host 100000 to 101000, none of them root. Host root makes the folder
+            # for host 100000; each view is a namespace of its own with the same map, entered by unshare at the
             # inner uid it names (its shell would have no capabilities to change uid with).
             how = "sudo"
-            subprocess.run(["sudo", "-n", "sh", "-c", f"{make} && chown -R 100001:100001 '{folder}'"], check=True)
-            enter = lambda uid: (f"sudo -n unshare --user --map-users=0:100001:1 --map-users=1000:101000:1 "
-                                 f"--map-groups=0:100001:1 --map-groups=1000:101000:1 --setuid={uid} --setgid={uid} ")
+            subprocess.run(["sudo", "-n", "sh", "-c", f"{make} && chown -R 100000:100000 '{folder}'"], check=True)
+            enter = lambda uid: (f"sudo -n unshare --user --map-users=0:100000:1001 --map-groups=0:100000:1001 "
+                                 f"--setuid={uid} --setgid={uid} ")
             script = " && ".join([enter(0) + views[0], *(enter(1000) + view for view in views)])
             done = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
         else:
-            print("ok fs: path_owner in a user namespace skipped (no mapped user namespace allowed)")
+            print("ok fs: path_owner in a user namespace skipped (no mapped user namespace allowed: "
+                  f"{tried.stderr.strip() or tried.returncode})")
             return
         lines = done.stdout.strip().splitlines()
         assert done.returncode == 0 and len(lines) == 4, (how, done.stdout, done.stderr)
