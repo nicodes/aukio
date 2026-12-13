@@ -52,11 +52,16 @@ class Tool:
 
 
 def long(path):
-    """A path Windows takes whatever its length and name (`\\\\?\\`); unchanged elsewhere."""
-    path = os.path.abspath(str(path))
-    if WINDOWS and not path.startswith("\\\\?\\"):
-        return "\\\\?\\" + path
-    return path
+    """A path Windows takes whatever its length and name (`\\\\?\\`); unchanged elsewhere. Not through `abspath` on
+    Windows: that would turn `NUL` into the device and drop trailing dots and spaces."""
+    path = str(path)
+    if not WINDOWS:
+        return os.path.abspath(path)
+    if path.startswith("\\\\?\\"):
+        return path
+    if not os.path.isabs(path):
+        path = os.path.join(os.getcwd(), path)
+    return "\\\\?\\" + path.replace("/", "\\")
 
 
 def snapshot(folder):
@@ -348,15 +353,17 @@ def posix_permissions(tool, base, victim, intact):
     if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode != 0:
         print("ok fs: sticky-folder and mount-point checks skipped (no sudo)")
         return
-    shared = fresh(base, "shared")
-    shared.mkdir()
-    os.chmod(shared, 0o1777)
+    # The shared folder belongs to root, like /tmp: a sticky folder's own owner may remove anything in it.
+    outer = fresh(base, "shared")
+    outer.mkdir()
+    shared = outer / "shared"
+    subprocess.run(["sudo", "-n", "mkdir", "-m", "1777", str(shared)], check=True)
     (shared / "mine").write_text("x")
     subprocess.run(["sudo", "-n", "sh", "-c", f"echo x > '{shared}/theirs'"], check=True)
-    end, gone, failed, err, where = removed(tool("remove", shared, 1000, 64))
-    assert (end, failed, err, where) == ("TreeEnd.Failed", 1, "Err.PermissionDenied", "theirs"), (end, failed, err, where)
+    end, gone, failed, err, where = removed(tool("remove", outer, 1000, 64))
+    assert (end, failed, err, where) == ("TreeEnd.Failed", 1, "Err.PermissionDenied", "shared/theirs"), (end, failed, err, where)
     assert not (shared / "mine").exists() and (shared / "theirs").exists()
-    subprocess.run(["sudo", "-n", "rm", "-rf", str(shared)], check=True)
+    subprocess.run(["sudo", "-n", "rm", "-rf", str(outer)], check=True)
     print("ok fs: another user's file in a sticky shared folder is reported and left")
     if sys.platform.startswith("linux"):
         tree = fresh(base, "mounted")
