@@ -1438,14 +1438,19 @@ fn nt_open(dir: i64, name: const u8[:], access: u32, options: u32) -> i64 {
     let iosb = heap_alloc(16);
     var h: u64 = 0;
     // FILE_OPEN, share read, write and delete. Another process's open that does not share what this one asks for
-    // (STATUS_SHARING_VIOLATION) is waited out for a few milliseconds, as such opens are brief (a removal, a creation);
-    // one that lasts longer is reported.
+    // (STATUS_SHARING_VIOLATION) is usually brief (a removal, a creation), so it is retried, yielding the processor in
+    // between (`Sleep(0)`: a `Sleep(1)` lasts a whole timer tick, about 15.6 ms, at the default resolution), until
+    // SHARE_WAIT_NS after the first try, and only while the removal's budget (`share_budget_ns`, SHARE_BUDGET_NS per
+    // `remove_tree` call) lasts. After that a sharing violation is reported at once, as a failure.
     var status = NtCreateFile(h, access, oa, iosb, 0, 0, 7, 1, options, 0, 0);
-    var tries = 0;
-    while status == -1073741757 && tries < 20 {
-        Sleep(1);
-        tries += 1;
-        status = NtCreateFile(h, access, oa, iosb, 0, 0, 7, 1, options, 0, 0);
+    if status == -1073741757 && share_budget_ns > 0 {
+        let start = perf_ns();
+        let until = start + min(SHARE_WAIT_NS, share_budget_ns);
+        while status == -1073741757 && perf_ns() < until {
+            Sleep(0);
+            status = NtCreateFile(h, access, oa, iosb, 0, 0, 7, 1, options, 0, 0);
+        }
+        share_budget_ns = max(0, share_budget_ns - (perf_ns() - start));
     }
     heap_free(iosb);
     heap_free(oa);
@@ -1457,6 +1462,22 @@ fn nt_open(dir: i64, name: const u8[:], access: u32, options: u32) -> i64 {
     return h as i64;
 }
 
+// How long one open waits out another process's unshared open, and how long all the opens of one `remove_tree` call
+// may wait in total; what is left of that for the current call (reset by `fs_root`, which starts every call).
+let SHARE_WAIT_NS:   i64 = 20000000;
+let SHARE_BUDGET_NS: i64 = 50000000;
+var share_budget_ns: i64 = 0;
+
+// Monotonic nanoseconds from the performance counter, without the runtime's start (the file-system calls need none).
+fn perf_ns() -> i64 {
+    var f: i64 = 0;
+    var c: i64 = 0;
+    QueryPerformanceFrequency(f);
+    QueryPerformanceCounter(c);
+    if f <= 0 { return 0; }
+    return (c / f) * 1000000000 + (c % f) * 1000000000 / f;
+}
+
 fn missing(r: i64) -> bool {
     let e = -1000 - r;
     return e == 2 || e == 3;
@@ -1466,6 +1487,7 @@ fn missing(r: i64) -> bool {
 // component into `name`: 0 or the failure. A path that is only slashes, or whose last component is `.` or `..`, is
 // EINVAL. Trailing slashes are ignored.
 fn fs_root(path: const u8[:], parent: i64&, name: u8[>..]&) -> i64 {
+    share_budget_ns = SHARE_BUDGET_NS;
     var dir:  u8[>..] = [];
     var base: u8[>..] = [];
     if !split(path, dir, base) { return failure(87); }

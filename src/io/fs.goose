@@ -219,8 +219,8 @@ fn aukio::remove_locked_file(lock: aukio::FileLock&, path: const u8[:]) -> aukio
 // One open folder of the walk: its handle, its own name (bytes `name_off..name_off + name_len` of the walk's path
 // store), the names of its current listing chunk (`first..last` in the walk's bounds) and the next one to look at,
 // whether its listing reached its end, whether the next read starts the listing again, whether it was listed a second
-// time, whether something in it stays (so it cannot be removed), whether it turned out to be removed by someone else
-// after it was opened, and which name of its chunk is being looked at a second time because it changed meanwhile.
+// time, whether something in it stays (so it cannot be removed), and which name of its chunk is being looked at a
+// second time because it changed meanwhile.
 struct detail_FsLevel {
     dir:      i64  = -1,
     name_off: i64  = 0,
@@ -232,7 +232,6 @@ struct detail_FsLevel {
     restart:  bool = false,
     relisted: bool = false,
     keeps:    bool = false,
-    gone:     bool = false,
     retry:    i64  = -1,
 }
 
@@ -295,7 +294,6 @@ fn detail_fs_read(level: i64, r: aukio::Removed&, failure: u8[:]) {
         // Someone else removed it after it was opened: nothing more to read; its name is looked at when it is left.
         detail_fs_levels[level].ended = true;
         detail_fs_levels[level].relisted = true;
-        detail_fs_levels[level].gone = true;
     } else if l < 0 {
         // A folder that cannot be listed stays, and so does everything above it.
         detail_fs_levels[level].ended = true;
@@ -310,7 +308,7 @@ fn detail_fs_push(h: i64) {
     let off = detail_fs_path.len;
     for b in detail_fs_cur { detail_fs_path.push(b); }
     let at = detail_fs_bounds.len / 2;
-    detail_fs_levels.push(detail_FsLevel { h, off, detail_fs_cur.len, at, at, at, false, false, false, false, false, -1 });
+    detail_fs_levels.push(detail_FsLevel { h, off, detail_fs_cur.len, at, at, at, false, false, false, false, -1 });
 }
 
 // Closes every open folder and the root's parent, and empties the walk's state.

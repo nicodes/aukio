@@ -6,6 +6,7 @@
 //     goose run tests/fs/main.goose -- private <path>
 //     goose run tests/fs/main.goose -- remove <path> <max entries> <max depth>
 //     goose run tests/fs/main.goose -- hook <path> <kind> <folder name> <file path>
+//     goose run tests/fs/main.goose -- remove-timed <path> <max entries>
 //     goose run tests/fs/main.goose -- remove-repeat <path> <max entries> <calls>
 //     goose run tests/fs/main.goose -- until-done <path> <entries per call>
 //     goose run tests/fs/main.goose -- progress <path> <entries per call> <max depth> <most calls>
@@ -194,6 +195,13 @@ fn main() {
         print("private: ", c.err == aukio::Err.Ok, " ", c.existed, " ", c.err);
     } else if cmd == "remove" {
         show(aukio::remove_tree(path, aukio::TreeLimits { number(a[3]), number(a[4]) }, failure));
+    } else if cmd == "remove-timed" {
+        // One call, with the time it took inside this process (milliseconds), after the line `show` prints.
+        let t0 = aukio::now();
+        let r = aukio::remove_tree(path, aukio::TreeLimits { number(a[3]), 64 }, failure);
+        let took = aukio::now() - t0;
+        show(r);
+        print("took: ", took / 1000000);
     } else if cmd == "hook" {
         // One removal with the test hook set: the walk changes its own tree at one chosen moment (see
         // `aukio::detail_fs_test_hook`), standing in for another process that does it at that moment.
