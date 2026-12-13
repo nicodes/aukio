@@ -85,6 +85,7 @@ extern "advapi32" {
     fn GetTokenInformation(token: u64, class: u32, buf: u64, n: u32, needed: u32&) -> i32;
     fn ConvertSidToStringSidW(sid: u64, text: u64&) -> i32;
     fn ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl: u64, revision: u32, sd: u64&, size: u64) -> i32;
+    fn GetSecurityInfo(h: u64, object: u32, info: u32, owner: u64&, group: u64, dacl: u64&, sacl: u64, sd: u64&) -> u32;
 }
 // Opens relative to a folder handle: `NtCreateFile` with `OBJECT_ATTRIBUTES.RootDirectory` (documented in winternl.h).
 extern "ntdll" {
@@ -1239,6 +1240,123 @@ fn fs_kind(path: const u8[:]) -> i64 {
     if a & FILE_ATTRIBUTE_DIRECTORY != 0 { return 2; }
     if a & FILE_ATTRIBUTE_DEVICE != 0 { return 4; }
     return 1;
+}
+
+// The binary SID at address `p`, appended to `out`; false for no SID.
+fn sid_bytes(p: u64, out: u8[>..]&) -> bool {
+    if p == 0 { return false; }
+    var head: u8[8] = [0; 8];
+    peek(head[0], p, 8);
+    let n = 8 + 4 * (head[1] as i64);
+    let start = out.len;
+    for k in n { out.push(0); }
+    peek(out[start], p, n as u64);
+    return true;
+}
+
+// The SIDs of the process's token that own what it creates, appended to `out`: its user (TokenUser) and its default
+// owner (TokenOwner, the Administrators group for an elevated administrator). False when they cannot be read.
+fn token_sids(out: u8[>..]&) -> bool {
+    var token: u64 = 0;
+    // TOKEN_QUERY.
+    if OpenProcessToken(GetCurrentProcess(), 8, token) == 0 { return false; }
+    var ok = true;
+    for class in 2 {
+        var need: u32 = 0;
+        let c: u32 = if class == 0 { 1 } else { 4 };
+        GetTokenInformation(token, c, 0, 0, need);
+        let info = heap_alloc(need as i64 + 16);
+        if GetTokenInformation(token, c, info, need, need) == 0 || !sid_bytes(get64(info, 0), out) { ok = false; }
+        heap_free(info);
+    }
+    CloseHandle(token);
+    return ok;
+}
+
+// Who may change what is at `path` (`aukio::path_owner`): the kind code times 16 plus the ownership code (0 private,
+// 1 shared, 2 another owner, 3 unknown), 0 when nothing is there, or the failure. The entry is opened without
+// following a reparse point, with READ_CONTROL only, and its owner and access list are read from that handle
+// (`GetSecurityInfo`); the list is judged by `aukio::detail_acl_bytes`.
+fn fs_owner(path: const u8[:]) -> i64 {
+    let w = long_path(path);
+    if w == 0 { return failure(GetLastError() as i32); }
+    // READ_CONTROL | FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS |
+    // FILE_FLAG_OPEN_REPARSE_POINT.
+    let h = CreateFileW(w, 131072 | 128, 7, 0, 3, 33554432 | 2097152, 0);
+    let e = GetLastError();
+    heap_free(w);
+    if h == 18446744073709551615 {
+        if e == 2 || e == 3 { return 0; }
+        return failure(e as i32);
+    }
+    let a = handle_attrs(h);
+    if a == 4294967295 {
+        let f = GetLastError();
+        CloseHandle(h);
+        return failure(f as i32);
+    }
+    var kind: i64 = 1;
+    if a & FILE_ATTRIBUTE_REPARSE != 0 {
+        kind = 3;
+    } else if a & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        kind = 2;
+    } else if a & FILE_ATTRIBUTE_DEVICE != 0 {
+        kind = 4;
+    }
+    if kind == 3 {
+        CloseHandle(h);
+        return kind * 16 + aukio::detail_OWN_UNKNOWN;
+    }
+    var owner: u64 = 0;
+    var dacl:  u64 = 0;
+    var sd:    u64 = 0;
+    // SE_FILE_OBJECT; OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION.
+    let got = GetSecurityInfo(h, 1, 1 | 4, owner, 0, dacl, 0, sd);
+    CloseHandle(h);
+    if got != 0 { return failure(got as i32); }
+    var own = aukio::detail_OWN_PRIVATE;
+    var mine:   u8[>..] = [];
+    var theirs: u8[>..] = [];
+    if !token_sids(mine) || !sid_bytes(owner, theirs) {
+        own = aukio::detail_OWN_UNKNOWN;
+    } else if !aukio::detail_sid_in(theirs[..], mine[..]) {
+        own = aukio::detail_OWN_OTHER;
+    } else if dacl == 0 {
+        // A NULL access list grants everyone everything.
+        own = aukio::detail_OWN_SHARED;
+    } else {
+        var head: u8[8] = [0; 8];
+        peek(head[0], dacl, 8);
+        let size: i64 = head[2] | ((head[3] as i64) << 8);
+        var acl: u8[>..] = [];
+        for k in size { acl.push(0); }
+        if size >= 8 { peek(acl[0], dacl, size as u64); }
+        own = aukio::detail_acl_bytes(acl[..], mine[..]);
+    }
+    LocalFree(sd);
+    return kind * 16 + own;
+}
+
+// Opens the folder at `path` for listing, without following a reparse point: the handle, NOT_FOLDER (a reparse point,
+// a file or anything else), GONE (nothing there), or the failure.
+fn fs_open_folder(path: const u8[:]) -> i64 {
+    let w = long_path(path);
+    if w == 0 { return failure(GetLastError() as i32); }
+    // FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, share all, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS |
+    // FILE_FLAG_OPEN_REPARSE_POINT.
+    let h = CreateFileW(w, 1 | 128 | 1048576, 7, 0, 3, 33554432 | 2097152, 0);
+    let e = GetLastError();
+    heap_free(w);
+    if h == 18446744073709551615 {
+        if e == 2 || e == 3 { return aukio::detail_FS_GONE; }
+        return failure(e as i32);
+    }
+    let a = handle_attrs(h);
+    if a == 4294967295 || a & FILE_ATTRIBUTE_REPARSE != 0 || a & FILE_ATTRIBUTE_DIRECTORY == 0 {
+        CloseHandle(h);
+        return aukio::detail_FS_NOT_FOLDER;
+    }
+    return h as i64;
 }
 
 // Creates one folder with the owner-only access list and checks it (`fs_private_check`): 0, the system's code

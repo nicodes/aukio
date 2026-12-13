@@ -1336,6 +1336,48 @@ fn fs_kind(path: const u8[:]) -> i64 {
     return kind_of(stat_mode());
 }
 
+// Who may change what is at `path` (`aukio::path_owner`): the kind code times 16 plus the ownership code (0 private,
+// 1 shared, 2 another owner, 3 unknown), 0 when nothing is there (ENOENT, ENOTDIR), or the failure. From one `fstat` of
+// an O_PATH | O_NOFOLLOW descriptor, which names the entry itself (a link too) and needs no permission on it.
+fn fs_owner(path: const u8[:]) -> i64 {
+    if !cstr(path) { return failure(36); }
+    // O_PATH | O_NOFOLLOW | O_CLOEXEC.
+    let fd = fs_open(name_buf[0], 2097152 | o_nofollow() | 524288, 0);
+    if fd < 0 {
+        let e = errno();
+        if e == 2 || e == 20 { return 0; }
+        return failure(e);
+    }
+    let r = stat_fd(fd);
+    close(fd);
+    if r != 0 { return r; }
+    let kind = kind_of(stat_mode());
+    var own = aukio::detail_OWN_PRIVATE;
+    if kind == 3 {
+        own = aukio::detail_OWN_UNKNOWN;
+    } else if stat_uid() != geteuid() {
+        own = aukio::detail_OWN_OTHER;
+    } else if stat_mode() & 18 != 0 {
+        // S_IWGRP | S_IWOTH.
+        own = aukio::detail_OWN_SHARED;
+    }
+    return kind * 16 + own;
+}
+
+// Opens the folder at `path` for listing (O_DIRECTORY | O_NOFOLLOW, so a link is refused): the descriptor, NOT_FOLDER
+// (a link, a file or anything else), GONE (nothing there), or the failure.
+fn fs_open_folder(path: const u8[:]) -> i64 {
+    if !cstr(path) { return failure(36); }
+    let fd = fs_open(name_buf[0], o_directory() | o_nofollow() | o_common(), 0);
+    if fd < 0 {
+        let e = errno();
+        if e == 40 || e == 20 { return aukio::detail_FS_NOT_FOLDER; }
+        if e == 2 { return aukio::detail_FS_GONE; }
+        return failure(e);
+    }
+    return fd;
+}
+
 // Creates one folder at `path` and checks it (`fs_private_check`): 0, the system's code (positive) when something was
 // already there, or the failure. `mkdir(path, 0700)` can only be narrowed by the umask, never widened, and the umask
 // is never changed.

@@ -50,9 +50,11 @@
 <a href="#terminal-safety">A full-screen terminal stays yours</a>
 <a href="#sim-children">Scripted children in tests</a>
 <a href="#platform-processes">Platform notes</a></div></details>
-      <details open><summary>Files and folders safe against links</summary><div class="on-page-subsections" role="group" aria-label="Files and folders safe against links topics"><a href="#files">Five calls</a>
+      <details open><summary>Files and folders safe against links</summary><div class="on-page-subsections" role="group" aria-label="Files and folders safe against links topics"><a href="#files">The calls</a>
 <a href="#files-recipe">A private folder whose owner can be checked</a>
 <a href="#remove-tree">Removing a tree</a>
+<a href="#files-owner">Is a folder yours alone?</a>
+<a href="#files-listing">Listing a folder a piece at a time</a>
 <a href="#files-claims">What an attacker can and cannot make these calls do</a>
 <a href="#platform-files">Platform notes</a></div></details>
       <details open><summary>Driving Aukio from your own loop</summary><div class="on-page-subsections" role="group" aria-label="Driving Aukio from your own loop topics"><a href="#own-loop">Three ways to drive it</a>
@@ -530,10 +532,12 @@ let reply = aukio::read_until(from.pipe, 0, message);         // `message` may b
 </section>
 <section>
   <h2 id="files">Files and folders safe against links</h2>
-  <h3 id="files-why">Five calls</h3>
-  <p>A program that makes a private working folder, removes it afterwards, and clears away folders left by a copy of itself that was killed needs more than a recursive delete. A link planted in the tree, or put there while the removal runs, must never send the removal outside it. And the question "is the program that made this folder still alive" needs an answer that the system keeps honest. Aukio has five plain calls for this. They block while they work, need no task table, and still use the real file system under the simulation backend.</p>
+  <h3 id="files-why">The calls</h3>
+  <p>A program that makes a private working folder, removes it afterwards, and clears away folders left by a copy of itself that was killed needs more than a recursive delete. A link planted in the tree, or put there while the removal runs, must never send the removal outside it. And the question "is the program that made this folder still alive" needs an answer that the system keeps honest. Aukio has plain calls for this. They block while they work, need no task table, and still use the real file system under the simulation backend.</p>
   <ul>
     <li><code>aukio::path_kind(path)</code> says what is at a path without following a link there. It returns an <code>aukio::PathInfo</code> holding an error and an <code>aukio::PathKind</code>: <code>Missing</code>, <code>File</code>, <code>Folder</code>, <code>Link</code> or <code>Other</code>. On Windows every reparse point (symbolic link, junction, mount point, cloud placeholder) is a <code>Link</code>. The answer can be out of date as soon as it is given, so never use it to decide whether to follow a path.</li>
+    <li><code>aukio::path_owner(path)</code> says, without following a link there, whether what is at a path is yours and no one else may write to it. It returns an <code>aukio::OwnerInfo</code> holding an error, the <code>PathKind</code> and an <code>aukio::Owner</code>: <code>Private</code>, <code>Shared</code> (yours, but someone else may write to it), <code>Other</code> (someone else's) or <code>Unknown</code> (a link, or an access list it cannot read). See <a href="#files-owner">Is a folder yours alone?</a></li>
+    <li><code>aukio::open_folder(path)</code>, <code>aukio::read_folder(folder, names, bounds)</code> and <code>aukio::close_folder(folder)</code> list a folder one bounded read at a time, without following a link at the path. See <a href="#files-listing">Listing a folder a piece at a time</a>.</li>
     <li><code>aukio::create_private_dir(path)</code> creates exactly one folder that only the calling user can use. If anything is already at the path, a dangling link included, it fails with <code>existed</code> set. <code>Ok</code> means that a folder of yours was at the path, empty and owner-only, when the call returned: on Linux and macOS mode 0700 whatever the umask, never wider at any moment. The call never changes the umask.</li>
     <li><code>aukio::remove_tree(path, limits, failure)</code> removes a file, a link (the link itself), or a folder with everything in it. It never follows a link and never enters a mount point.</li>
     <li><code>aukio::try_lock_file(path)</code> takes an exclusive lock on a lock file, creating it owner-only when it is missing, and checks that the path still names the file it locked. <code>Err.Again</code> means someone else holds the lock. The system drops a lock when its holder ends, however it ends, so "is the owner alive" becomes "can I take its lock".</li>
@@ -605,6 +609,36 @@ if r.end == aukio::TreeEnd.EntryLimit { return; }                   // more next
 // Final. With r.stopped, removable entries may remain: call once more with
 // the default limit before accepting what is left.
 if r.failed > 0 { print("left: ", failure[..r.failure_n], " ", r.err, " stopped: ", r.stopped); }</code></pre>
+  <h3 id="files-owner">Is a folder yours alone?</h3>
+  <p>A folder you did not make, such as a cache folder that was already there, is only as safe as the people who can write to it. Someone else who can write to it can delete a lock file you hold, so that another copy of your program removes a folder still in use, or rename your folder away and put one of their own at its name. <code>aukio::path_owner</code> tells you whether an existing folder is yours alone:</p>
+  <pre tabindex="0"><code>let o = aukio::path_owner(cache_path);
+if o.err != aukio::Err.Ok { return; }
+match o.owner {
+    aukio::Owner.Private => {}                       // yours, and no one else may change it
+    aukio::Owner.Shared => { refuse("others can write to it: chmod go-w it"); }
+    aukio::Owner.Other => { refuse("it belongs to another user"); }
+    aukio::Owner.Unknown => { refuse("it is a link, or its access list could not be read"); }
+}</code></pre>
+  <p>It answers for that entry only. Whoever may write to its parent folder can still rename it away, so check every folder you did not make on the way down from the first one you have to trust, such as your home folder, to the folder you will use. <code>Private</code> means:</p>
+  <ul>
+    <li><strong>Linux:</strong> the effective user owns it and its mode gives no write permission to group or others. A POSIX access list cannot widen that, because with one the group bits are its mask.</li>
+    <li><strong>macOS:</strong> the same, and no <code>allow</code> entry of its extended access list gives anyone else more than reading, listing, searching or executing. <code>deny</code> entries, like the <code>everyone deny delete</code> of a home folder, are fine.</li>
+    <li><strong>Windows:</strong> the owner is your account, or your token's default owner (the Administrators group when you run elevated), and no entry of its access list that applies to it lets anyone else write, append, delete, change attributes or permissions, or take ownership. SYSTEM, Administrators and OWNER RIGHTS are not counted: they can take anything anyway, as root can elsewhere. A missing access list (anyone may do anything) is <code>Shared</code>.</li>
+  </ul>
+  <p>Like <code>path_kind</code>, the answer is about that instant. It cannot see rules a network file system enforces but does not report.</p>
+  <h3 id="files-listing">Listing a folder a piece at a time</h3>
+  <p>Goose's <code>list_dir</code> reads a whole folder in one call, however large it is. <code>aukio::read_folder</code> makes exactly one read of at most 4 KiB of directory records from the system per call: at most about 170 names (fewer for long names, and on macOS and Windows), and the same time whatever the size of the folder. That lets a program spread a large listing over a loop and stop when its time is up:</p>
+  <pre tabindex="0"><code>var opened = aukio::open_folder(path);                    // a link is Err.Invalid, nothing there Err.NotFound
+guard opened.err == aukio::Err.Ok else { return; }
+var names:  u8[&gt;..]  = [];
+var bounds: i64[&gt;..] = [];
+loop {
+    let l = aukio::read_folder(opened.folder, names, bounds); // appends `l.names` names
+    if l.err != aukio::Err.Ok || l.ended || aukio::now() &gt;= until { break; }
+}
+aukio::close_folder(opened.folder);
+// name k is names[bounds[2 * k]..bounds[2 * k + 1]]</code></pre>
+  <p>Names come in the file system's order, never sorted, never <code>.</code> or <code>..</code>, as UTF-8 (bytes as they are on Linux and macOS). Names added or removed during a listing may or may not appear. A copy of a closed <code>aukio::Folder</code> is refused, never reading a descriptor that now belongs to something else. Unlike <code>remove_tree</code>, it lists a mount point.</p>
   <h3 id="files-claims">What an attacker can and cannot make these calls do</h3>
   <p>The attacker here is another local user, or an untrusted process of the same user, who can create, rename and remove entries in the folder that holds the path or anywhere inside the tree, including while the call runs.</p>
   <ul>
@@ -638,6 +672,8 @@ if r.failed > 0 { print("left: ", failure[..r.failure_n], " ", r.err, " stopped:
       </ul>
     </li>
     <li><strong><code>path_kind</code></strong> reports what was there at that instant and nothing more.</li>
+    <li><strong><code>path_owner</code></strong> never follows a link at the path and never errs towards trust: a link, an access list it cannot read or a path that changed while it looked (macOS) is <code>Unknown</code>, and on Windows an allowing entry is counted even where a denying one cancels it. Someone who may write to a parent folder can replace the entry right after; that is why each folder on the way down is checked.</li>
+    <li><strong><code>open_folder</code></strong> never opens through a link at the path; an attacker who can write in the folder can add or remove names while you read, or fill it with names, which only costs reads, each bounded.</li>
   </ul>
   <h3 id="platform-files">Platform notes</h3>
   <ul>
@@ -647,12 +683,14 @@ if r.failed > 0 { print("left: ", failure[..r.failure_n], " ", r.err, " stopped:
         <li>A folder is refused as a mount point when <code>statx</code> calls it the root of a mount (<code>STATX_ATTR_MOUNT_ROOT</code>), or when its mount id differs from the root's parent's (<code>stx_mnt_id</code>, Linux 5.8, or else the <code>mnt_id</code> line of <code>/proc/self/fdinfo</code>, Linux 3.15). Only without both, which means a kernel before 3.15 or no <code>/proc</code>, does it compare devices alone, and then a bind mount of the same file system is not seen.</li>
         <li><code>create_private_dir</code> opens the new folder with <code>O_PATH | O_NOFOLLOW</code>. When the umask took bits it should not have, it sets 0700 through <code>/proc/self/fd</code>; without <code>/proc</code> it then fails and leaves the narrower folder.</li>
         <li>The lock is <code>flock</code>, opened with <code>O_NOFOLLOW | O_NOCTTY</code>. A lock file owned by another user is refused. On NFS, Linux emulates <code>flock</code> with byte-range locks, which are only as reliable as the server.</li>
+        <li><code>path_owner</code> is one <code>fstat</code> of an <code>O_PATH | O_NOFOLLOW</code> descriptor, which needs no permission on the entry. <code>open_folder</code> is <code>open(O_DIRECTORY | O_NOFOLLOW)</code> and <code>read_folder</code> one <code>getdents64</code> of 4 KiB.</li>
       </ul>
     </li>
     <li><strong>macOS</strong> (10.10 or later):
       <ul>
         <li>It does the same with <code>getattrlistbulk</code> for listings, and <code>getattrlistat</code> and <code>fgetattrlist</code> for kinds, owners, devices, file ids and mount status. A mount point or an automount trigger is never entered.</li>
         <li>When the umask took the owner's own read or search bit, <code>create_private_dir</code> sets 0700 by path with <code>fchmodat(AT_SYMLINK_NOFOLLOW)</code> before it can open the folder. In a parent others can write, an attacker could swap the entry in that moment for one of yours, which would then get mode 0700.</li>
+        <li><code>path_owner</code> reads type, owner, mode and file id with one <code>getattrlistat(FSOPT_NOFOLLOW)</code> (macOS has no <code>O_PATH</code>, and opening the entry would need permission on it), then the extended access list with <code>acl_get_link_np</code> in its text form, then the file id again: a path that named something else meanwhile is <code>Unknown</code>. <code>read_folder</code> is one <code>getattrlistbulk</code> of 4 KiB.</li>
       </ul>
     </li>
     <li><strong>Windows:</strong>
@@ -662,6 +700,7 @@ if r.failed > 0 { print("left: ", failure[..r.failure_n], " ", r.err, " stopped:
         <li>Paths are made absolute with <code>\\?\</code> in front, so long paths, reserved names such as <code>NUL</code>, and trailing dots and spaces work.</li>
         <li><code>create_private_dir</code> gives the folder a protected access list granting full control to your account only, inherited by everything inside. Administrators can still take it by privilege, and a file system without access lists (FAT, exFAT) protects nothing.</li>
         <li>The lock is <code>LockFileEx</code> on one byte far past the end of the file. Its identity check uses the volume serial number and the 128-bit file id (Windows 8 or later). A lock file that another process is deleting cannot be opened until that process closes it, so <code>try_lock_file</code> opens it again a few times and then reports <code>Again</code>. Its owner is not checked, because an elevated administrator's files belong to the Administrators group. Windows releases the lock soon after the holder ends, not always at once.</li>
+        <li><code>path_owner</code> opens the entry with <code>READ_CONTROL</code> only and <code>FILE_FLAG_OPEN_REPARSE_POINT</code> and reads its owner and access list with <code>GetSecurityInfo</code> on that handle. Entries that only pass on to new children are not counted. An entry of a kind it does not read makes the answer <code>Unknown</code>. On a file system without access lists (FAT, exFAT) it reports a failure or <code>Shared</code>, never <code>Private</code>. <code>read_folder</code> is one <code>GetFileInformationByHandleEx</code> of 4 KiB.</li>
       </ul>
     </li>
     <li><strong>Children</strong> started with <code>aukio::spawn_process</code> never hold a lock: the descriptor is close-on-exec, and the Windows handle is not inherited. A child forked without exec by other code would share the lock while it lives.</li>

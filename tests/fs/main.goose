@@ -4,6 +4,8 @@
 //
 //     goose run tests/fs/main.goose -- kind <path>
 //     goose run tests/fs/main.goose -- private <path>
+//     goose run tests/fs/main.goose -- owner <path>
+//     goose run tests/fs/main.goose -- list <path>
 //     goose run tests/fs/main.goose -- remove <path> <max entries> <max depth>
 //     goose run tests/fs/main.goose -- hook <path> <kind> <folder name> <file path>
 //     goose run tests/fs/main.goose -- remove-timed <path> <max entries>
@@ -190,6 +192,37 @@ fn main() {
     if cmd == "kind" {
         let k = aukio::path_kind(path);
         print("kind: ", k.err, " ", k.kind);
+    } else if cmd == "owner" {
+        let o = aukio::path_owner(path);
+        print("owner: ", o.err, " ", o.kind, " ", o.owner);
+    } else if cmd == "list" {
+        // The whole listing, a bounded read at a time: the open's result, then how many names, in how many calls, the
+        // most one call gave, the bytes of all names, the end's result, and whether a closed copy is refused.
+        let o = aukio::open_folder(path);
+        if o.err != aukio::Err.Ok {
+            print("list: ", o.err);
+        } else {
+            var f = o.folder;
+            let copy = o.folder;
+            var names:  u8[>..]  = [];
+            var bounds: i64[>..] = [];
+            var calls = 0;
+            var most = 0;
+            var e = aukio::Err.Ok;
+            loop {
+                let before = bounds.len / 2;
+                let l = aukio::read_folder(f, names, bounds);
+                calls += 1;
+                assert(l.names == bounds.len / 2 - before);
+                if l.names > most { most = l.names; }
+                e = l.err;
+                if l.ended { break; }
+            }
+            aukio::close_folder(f);
+            var stale = copy;
+            let after = aukio::read_folder(stale, names, bounds);
+            print("list: ", o.err, " ", bounds.len / 2, " ", calls, " ", most, " ", names.len, " ", e, " ", after.err);
+        }
     } else if cmd == "private" {
         let c = aukio::create_private_dir(path);
         print("private: ", c.err == aukio::Err.Ok, " ", c.existed, " ", c.err);

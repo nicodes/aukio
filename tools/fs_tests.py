@@ -9,7 +9,10 @@ and spaces and long paths on Windows), limits hit midway, and the cost of a smal
 locks: two in one process, a holder in another process, a holder killed with SIGKILL (TerminateProcess on Windows), a
 child spawned by the holder that must not keep the lock, stale copies of released locks (with a lock and a pipe reusing
 the descriptor), another user's lock file, a device at the lock path, a lock file replaced while held, and a starter
-racing two sweepers through thousands of rounds of the stale-folder recipe. Called by `tools/run_tests.py
+racing two sweepers through thousands of rounds of the stale-folder recipe. Who may change a path: the
+caller's own, modes and access lists that let others write (POSIX ACLs through their mask, macOS allow and deny
+entries, Windows grants), the system's folder, and a folder and file of another user planted with `sudo` or in a user
+namespace. A bounded folder listing of a thousand names, and links, files and nothing refused. Called by `tools/run_tests.py
 integration`.
 """
 
@@ -218,6 +221,8 @@ def run(tool, base):
     (base / "a file").write_text("x")
     assert tool("private", base / "a file").startswith("private: false true ")
     print("ok fs: create_private_dir")
+    owners(tool, base, victim)
+    listing(tool, base, victim)
     swapped_private(tool, base)
 
     # Removal: links planted at every depth, a root that is itself a link, odd names.
@@ -339,6 +344,132 @@ def run(tool, base):
         bind_mounts(tool, base, victim, intact)
     locks(tool, base, victim, intact)
     race(tool, base)
+
+
+def owners(tool, base, victim):
+    """`path_owner`: the caller's own and private, shared through the mode or an access list, another owner's (the
+    system's folder everywhere, and a folder of another user's made with `sudo` where it works), a link, nothing."""
+    tree = fresh(base, "owners")
+    tree.mkdir()
+
+    def owner(path):
+        line = tool("owner", path)
+        assert line.startswith("owner: Err.Ok "), f"owner of {path}: {line}"
+        kind, who = line.split()[2:4]
+        return kind.split(".")[1], who.split(".")[1]
+
+    made = tree / "made private"
+    assert tool("private", made) == "private: true false Err.Ok"
+    assert owner(made) == ("Folder", "Private"), owner(made)
+    assert owner(tree / "missing") == ("Missing", "Unknown")
+    link(victim, tree / "link", True)
+    assert owner(tree / "link") == ("Link", "Unknown"), owner(tree / "link")
+    if not WINDOWS:
+        os.chmod(tree, 0o700)
+        (tree / "file").write_text("x")
+        os.chmod(tree / "file", 0o644)
+        assert owner(tree / "file") == ("File", "Private")
+        for mode in (0o770, 0o720, 0o702, 0o1777):
+            os.chmod(tree / "file", mode & 0o777)
+            os.chmod(made, mode)
+            assert owner(made) == ("Folder", "Shared"), (oct(mode), owner(made))
+        assert owner(tree / "file") == ("File", "Shared")
+        os.chmod(made, 0o755)
+        assert owner(made) == ("Folder", "Private")
+        os.mkfifo(tree / "fifo", 0o600)
+        assert owner(tree / "fifo") == ("Other", "Private")
+        if os.geteuid() != 0:
+            assert owner(Path("/")) == ("Folder", "Other"), owner(Path("/"))
+            print("ok fs: path_owner: the system's own folder is another owner's")
+        if sys.platform == "darwin":
+            # Extended access lists: an `allow` entry that writes for everyone shares it; a `deny` entry does not.
+            os.chmod(made, 0o700)
+            subprocess.run(["chmod", "+a", "everyone deny delete", str(made)], check=True)
+            assert owner(made) == ("Folder", "Private"), owner(made)
+            subprocess.run(["chmod", "+a", "everyone allow read,list", str(made)], check=True)
+            assert owner(made) == ("Folder", "Private"), owner(made)
+            subprocess.run(["chmod", "+a", "everyone allow add_file", str(made)], check=True)
+            assert owner(made) == ("Folder", "Shared"), owner(made)
+            subprocess.run(["chmod", "-N", str(made)], check=True)
+            assert owner(made) == ("Folder", "Private"), owner(made)
+            print("ok fs: path_owner reads macOS access lists: allow entries that write share, deny entries do not")
+        elif shutil.which("setfacl"):
+            # A POSIX access list that lets another user write sets the group bits (the mask): shared.
+            os.chmod(made, 0o700)
+            if subprocess.run(["setfacl", "-m", "u:65534:rwx", str(made)], capture_output=True).returncode == 0:
+                assert owner(made) == ("Folder", "Shared"), owner(made)
+                subprocess.run(["setfacl", "-b", str(made)], check=True)
+                assert owner(made) == ("Folder", "Private"), owner(made)
+                print("ok fs: path_owner sees a POSIX access list through its mask")
+        # Another user's folder and file inside the caller's own folder, as an attacker would plant them: made with
+        # sudo, or else as another user of a user namespace that maps more than the caller (`unshare --map-auto`).
+        theirs = tree / "theirs"
+        plant = (f"mkdir -m 700 '{theirs}' && echo x > '{theirs}.file' && chmod 600 '{theirs}.file' && "
+                 f"chown 4242:4242 '{theirs}' '{theirs}.file'")
+        undo = f"rm -rf '{theirs}' '{theirs}.file'"
+        if os.geteuid() == 0:
+            how = None
+        elif subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+            how = ["sudo", "-n", "sh", "-c"]
+        elif sys.platform.startswith("linux") and subprocess.run(
+                ["unshare", "--map-root-user", "--map-auto", "true"], capture_output=True).returncode == 0:
+            how = ["unshare", "--map-root-user", "--map-auto", "sh", "-c"]
+        else:
+            how = None
+        if how is None:
+            print("ok fs: path_owner: another user's planted folder skipped (no sudo, no mapped user namespace)")
+        else:
+            subprocess.run([*how, plant], check=True)
+            try:
+                assert owner(theirs) == ("Folder", "Other"), owner(theirs)
+                assert owner(Path(f"{theirs}.file")) == ("File", "Other"), owner(Path(f"{theirs}.file"))
+            finally:
+                subprocess.run([*how, undo], check=True)
+            print(f"ok fs: path_owner: another user's folder and file are another owner's (made with {how[0]})")
+    else:
+        assert owner(Path(os.environ.get("SystemRoot", "C:\\Windows"))) == ("Folder", "Other")
+        grant = lambda path, *rights: subprocess.run(["icacls", str(path), "/grant", *rights], check=True,
+                                                     capture_output=True)
+        grant(made, "*S-1-1-0:(R)")
+        assert owner(made) == ("Folder", "Private"), owner(made)
+        grant(made, "*S-1-1-0:(OI)(CI)(IO)(W)")
+        assert owner(made) == ("Folder", "Private"), owner(made)
+        grant(made, "*S-1-1-0:(W)")
+        assert owner(made) == ("Folder", "Shared"), owner(made)
+        (tree / "file").write_text("x")
+        before = owner(tree / "file")
+        grant(tree / "file", "*S-1-5-32-545:(M)")
+        assert owner(tree / "file") == ("File", "Shared"), (before, owner(tree / "file"))
+        print("ok fs: path_owner reads Windows owners and access lists")
+    fresh(base, "owners")
+    print("ok fs: path_owner")
+
+
+def listing(tool, base, victim):
+    """`open_folder` and `read_folder`: every name, a bounded read at a time; links, files and nothing refused."""
+    tree = fresh(base, "listing")
+    tree.mkdir()
+    names = [f"f{i}" for i in range(1000)] + ["with space", "caf\u00e9", "a" * 200]
+    for n in names:
+        (tree / n).write_text("")
+    (tree / "sub").mkdir()
+    names.append("sub")
+    line = tool("list", tree).split()
+    assert line[1] == "Err.Ok" and line[6:] == ["Err.Ok", "Err.Invalid"], line
+    count, calls, most, size = map(int, line[2:6])
+    assert count == len(names), (count, len(names))
+    assert size == sum(len(n.encode()) for n in names), (size, sum(len(n.encode()) for n in names))
+    assert most <= 200 and calls >= count // 200, (most, calls)
+    empty = tree / "sub"
+    # An empty folder: no names (a read may still return only `.` and `..`, which are never listed).
+    line = tool("list", empty).split()
+    assert line[1:3] == ["Err.Ok", "0"] and line[4:] == ["0", "0", "Err.Ok", "Err.Invalid"], line
+    link(victim, tree / "link", True)
+    assert tool("list", tree / "link") == "list: Err.Invalid"
+    assert tool("list", tree / "f0") == "list: Err.Invalid"
+    assert tool("list", tree / "missing") == "list: Err.NotFound"
+    fresh(base, "listing")
+    print(f"ok fs: open_folder and read_folder ({count} names in {calls} reads, at most {most} a read)")
 
 
 def swapped_private(tool, base):
