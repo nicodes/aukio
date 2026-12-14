@@ -265,8 +265,9 @@ enum Owner {
     // Someone else owns it.
     Other,
     // It could not be established: a link (whose own permissions mean nothing), an access list this call cannot read,
-    // a file system whose owners and modes are not its own (network, Windows or FAT drives, FUSE), or a process whose
-    // user the system cannot name (an unmapped user namespace).
+    // a file system whose owners and modes are not its own (network, Windows or FAT drives, FUSE), a process whose
+    // user the system cannot name (an unmapped user namespace), or on Linux an owner this user namespace does not map
+    // (since 0.9.1; before, `Other`).
     Unknown,
     // The system owns it (root on Linux and macOS; SYSTEM, the Administrators group or TrustedInstaller on Windows) and
     // no one else may write to it, by the same test as `Private` (since 0.9.0; before, `Other`).
@@ -297,7 +298,9 @@ struct OwnerInfo { err: Err, kind: PathKind, owner: Owner, sticky: bool = false 
 // system only in the initial user namespace (/proc/self/ns/user is the initial one on nsfs, and /proc/self/uid_map on
 // procfs maps 0 to 0); in any other, such as a rootless container whose 0 is an ordinary host user, or when that
 // cannot be read, an entry of uid 0 that is not the caller's is `Unknown`. The caller's own entries are judged the
-// same in any namespace.
+// same in any namespace. Outside the initial user namespace an entry owned by the overflow uid
+// (/proc/sys/kernel/overflowuid on procfs, else 65534) is `Unknown` (since 0.9.1): it stands for any owner the
+// namespace does not map, the host's root included (toolbox, distrobox, rootless podman, bwrap, flatpak).
 //
 // `sticky` says whether a folder whose owner is the caller or the system lets anyone else at most add entries to it,
 // not remove or rename those of others: on Linux and macOS when the folder has the sticky bit (S_ISVTX, as on `/tmp`:

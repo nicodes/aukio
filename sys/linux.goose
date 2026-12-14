@@ -1369,7 +1369,12 @@ fn fs_owner(path: const u8[:]) -> i64 {
     if kind != 3 && local_fs(fd) && geteuid() != overflow_uid() {
         let mine = uid == geteuid();
         if !mine && uid != 0 {
-            own = aukio::detail_OWN_OTHER;
+            // The overflow uid outside the initial user namespace is what any owner this namespace does not map shows
+            // as (in a rootless container, the host's root among them): its real owner is not visible from here. In
+            // the initial namespace every uid is mapped, so it is the real overflow user: another owner.
+            own = if uid == overflow_uid() && !initial_user_namespace() { aukio::detail_OWN_UNKNOWN } else {
+                aukio::detail_OWN_OTHER
+            };
         } else if !mine && !initial_user_namespace() {
             // Uid 0 is the system only in the initial user namespace; in any other (a rootless container) it is
             // whoever that namespace maps to 0, an ordinary user of the host.
@@ -1445,29 +1450,32 @@ fn local_fs(fd: i64) -> bool {
     return aukio::detail_linux_fs_local(magic);
 }
 
-// The overflow user (/proc/sys/kernel/overflowuid, 65534 when it cannot be read): what the system calls a user it
-// cannot map, and what a process of an unmapped user namespace runs as. Read once.
+// The overflow user (/proc/sys/kernel/overflowuid): what the system shows for a user it cannot map, and what a
+// process of an unmapped user namespace runs as. Read from a file on procfs (PROC_SUPER_MAGIC, as for
+// `initial_user_namespace`) and then kept, since only the real root can change it; 65534, the kernel's default, when
+// it cannot be read or is not on procfs, and then read again at the next call.
 var overflow: i64 = -1;
 fn overflow_uid() -> i64 {
-    if overflow < 0 {
-        overflow = 65534;
-        var name: u8[>..] = [];
-        name.append("/proc/sys/kernel/overflowuid");
-        name.push(0);
-        let f = fs_open(name[0], 524288, 0);
-        if f >= 0 {
-            var buf: u8[32] = [0; 32];
-            let n = read_buf(f, buf[0], 31);
-            close(f);
-            var v: i64 = 0;
-            var k: i64 = 0;
-            while k < n && buf[k] >= '0' && buf[k] <= '9' {
-                v = v * 10 + (buf[k] - '0');
-                k += 1;
-            }
-            if k > 0 { overflow = v; }
-        }
+    if overflow >= 0 { return overflow; }
+    var name: u8[>..] = [];
+    name.append("/proc/sys/kernel/overflowuid");
+    name.push(0);
+    let f = fs_open(name[0], 524288, 0);
+    if f < 0 { return 65534; }
+    var magic: i64 = 0;
+    let statted = fstatfs(f, statfs_buf) == 0;
+    if statted { for i in 4 { magic = magic | ((statfs_buf[i] as i64) << (8 * i)); } }
+    var buf: u8[32] = [0; 32];
+    let n = read_buf(f, buf[0], 31);
+    close(f);
+    var v: i64 = 0;
+    var k: i64 = 0;
+    while k < n && k < 10 && buf[k] >= '0' && buf[k] <= '9' {
+        v = v * 10 + (buf[k] - '0');
+        k += 1;
     }
+    if !statted || magic != 40864 || k == 0 || k >= n || buf[k] != '\n' { return 65534; }
+    overflow = v;
     return overflow;
 }
 

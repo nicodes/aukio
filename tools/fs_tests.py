@@ -753,12 +753,14 @@ def linux_owners(tool, tree, made, owner):
         print("ok fs: path_owner: unmapped user namespace skipped (no native build or no unshare -U)")
     mounted_owners(tool, tree)
     namespace_root(tool)
+    unmapped_owners(tool)
 
 
-# Run as root: `python3 -c NS_ENTER UID PROGRAM ARGUMENTS...` runs PROGRAM (an absolute path: the Python library may not
-# be readable to the inner user, so nothing is looked up after the change) in a new user namespace whose 0 to 1000 are
-# host 100000 to 101000, as inner UID. The parent, root outside, writes the maps; the child, with every capability
-# inside, then takes the uid. No single quotes, so that it can be quoted for a shell.
+# Run as root: `python3 -c NS_ENTER MAP UID PROGRAM ARGUMENTS...` runs PROGRAM (an absolute path: the Python library may
+# not be readable to the inner user, so nothing is looked up after the change) in a new user namespace with MAP (map
+# lines, `inner outer count`, joined by commas) for users and groups, as inner UID. The parent, root outside, writes
+# the maps; the child, with every capability inside, then takes the uid. No single quotes, so that it can be quoted
+# for a shell.
 NS_ENTER = ("import os, sys\n"
             "r, w = os.pipe()\n"
             "pid = os.fork()\n"
@@ -766,18 +768,18 @@ NS_ENTER = ("import os, sys\n"
             "    os.close(w)\n"
             "    os.unshare(os.CLONE_NEWUSER)\n"
             "    os.read(r, 1)\n"
-            "    uid = int(sys.argv[1])\n"
+            "    uid = int(sys.argv[2])\n"
             "    os.setgroups([])\n"
             "    os.setresgid(uid, uid, uid)\n"
             "    os.setresuid(uid, uid, uid)\n"
-            "    os.execv(sys.argv[2], sys.argv[2:])\n"
+            "    os.execv(sys.argv[3], sys.argv[3:])\n"
             "os.close(r)\n"
             "import time\n"
             "while os.readlink(f\"/proc/{pid}/ns/user\") == os.readlink(\"/proc/self/ns/user\"):\n"
             "    time.sleep(0.01)\n"
             "for name in (\"uid_map\", \"gid_map\"):\n"
             "    with open(f\"/proc/{pid}/{name}\", \"w\") as f:\n"
-            "        f.write(\"0 100000 1001\")\n"
+            "        f.write(sys.argv[1].replace(\",\", \"\\n\"))\n"
             "os.write(w, b\"x\")\n"
             "sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))\n")
 
@@ -812,14 +814,15 @@ def namespace_root(tool):
             how = "unshare"
             done = subprocess.run(["unshare", "--map-root-user", "--map-auto", "sh", "-c", script], capture_output=True,
                                   text=True)
-        elif (tried := subprocess.run(["sudo", "-n", sys.executable, "-I", "-c", NS_ENTER, "0", "/bin/true"],
+        elif (tried := subprocess.run(["sudo", "-n", sys.executable, "-I", "-c", NS_ENTER, "0 100000 1001", "0",
+                                       "/bin/true"],
                                       capture_output=True, text=True)).returncode == 0:
             # Made by root: inner 0 to 1000 are host 100000 to 101000, none of them root. (unshare's own --map-users
             # goes through newuidmap, which allows root no range without a subuid entry.) Host root makes the folder
             # for host 100000; each view is a namespace of its own with the same map, entered at the inner uid.
             how = "sudo"
             subprocess.run(["sudo", "-n", "sh", "-c", f"{make} && chown -R 100000:100000 '{folder}'"], check=True)
-            enter = lambda uid: f"sudo -n '{sys.executable}' -I -c '{NS_ENTER}' {uid} "
+            enter = lambda uid: f"sudo -n '{sys.executable}' -I -c '{NS_ENTER}' '0 100000 1001' {uid} "
             script = " && ".join([enter(0) + views[0], *(enter(1000) + view for view in views)])
             done = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
         else:
@@ -831,11 +834,63 @@ def namespace_root(tool):
         assert lines[0] == "owner: Err.Ok PathKind.Folder Owner.Private false", lines
         assert lines[1] == "owner: Err.Ok PathKind.Folder Owner.Unknown false", lines
         assert lines[2] == "owner: Err.Ok PathKind.File Owner.Unknown false", lines
-        # The host's root folder, whose owner the namespace does not map: another owner's, never the system's.
-        assert lines[3] in ("owner: Err.Ok PathKind.Folder Owner.Other false",
-                            "owner: Err.Ok PathKind.Folder Owner.Unknown false"), lines
+        # The host's root folder, whose owner the namespace does not map (it shows as the overflow uid): Unknown.
+        assert lines[3] == "owner: Err.Ok PathKind.Folder Owner.Unknown false", lines
         print(f"ok fs: path_owner: in a user namespace ({how}), its root's folder and file are Unknown to another "
-              f"user, Private to that root; the host's / is {lines[3].split('.')[-1].split()[0]}")
+              f"user, Private to that root; the host's / is Unknown")
+    finally:
+        subprocess.run(["sudo", "-n", "rm", "-rf", str(stage)], capture_output=True)
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def unmapped_owners(tool):
+    """Linux: in a user namespace that maps the caller but not the host's root (`unshare -r`; a keep-id map as toolbox,
+    distrobox and rootless podman make, inner 1000 the caller and inner 0 another host user), the host's root-owned
+    folders show as the overflow uid and are Unknown, not another owner's; the caller's own stay Private. In the
+    initial namespace a folder of the real overflow user stays Other."""
+    if len(tool.command) != 1:
+        print("ok fs: path_owner of unmapped owners skipped (no native build)")
+        return
+    stage = Path(tempfile.mkdtemp(prefix="aukio-unmapped-", dir="/tmp"))
+    os.chmod(stage, 0o755)
+    try:
+        binary = stage / "fs"
+        shutil.copy2(tool.command[0], binary)
+        os.chmod(binary, 0o755)
+        mine = stage / "mine"
+        mine.mkdir(mode=0o700)
+        views = [str(binary), "owner"]
+        uid = os.getuid()
+        ran = []
+        # `unshare -r`: inner 0 is the caller, nothing else is mapped.
+        cases = {"unshare -r": ["unshare", "-r"]}
+        if subprocess.run(["unshare", "-r", "true"], capture_output=True).returncode != 0 and subprocess.run(
+                ["sudo", "-n", "true"], capture_output=True).returncode == 0:
+            # The same map, written by root from outside where the caller may not write its own (AppArmor).
+            cases = {"unshare -r map, by root": ["sudo", "-n", sys.executable, "-I", "-c", NS_ENTER, f"0 {uid} 1", "0"]}
+        if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+            cases["keep-id"] = ["sudo", "-n", sys.executable, "-I", "-c", NS_ENTER, f"0 100001 1,1000 {uid} 1", "1000"]
+        for name, enter in cases.items():
+            got = {}
+            for path in ("/", "/usr", str(mine)):
+                done = subprocess.run([*enter, *views, path], capture_output=True, text=True)
+                got[path] = done.stdout.strip() or done.stderr.strip()
+            if name.startswith("unshare -r") and not got["/"].startswith("owner: "):
+                print(f"ok fs: path_owner of unmapped owners ({name}) skipped ({got['/']})")
+                continue
+            assert got["/"] == "owner: Err.Ok PathKind.Folder Owner.Unknown false", (name, got)
+            assert got["/usr"] == "owner: Err.Ok PathKind.Folder Owner.Unknown false", (name, got)
+            assert got[str(mine)] == "owner: Err.Ok PathKind.Folder Owner.Private false", (name, got)
+            ran.append(name)
+        if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+            # The real overflow user, seen from the initial namespace: another owner, as before.
+            theirs = stage / "nobody"
+            subprocess.run(["sudo", "-n", "install", "-d", "-m", "755", "-o", "65534", str(theirs)], check=True)
+            line = subprocess.run([*views, str(theirs)], capture_output=True, text=True).stdout.strip()
+            assert line == "owner: Err.Ok PathKind.Folder Owner.Other false", line
+            ran.append("the real overflow user is Other")
+        print(f"ok fs: path_owner: the host's root seen from a namespace that does not map it is Unknown, the caller's "
+              f"own Private ({', '.join(ran) or 'nothing allowed here'})")
     finally:
         subprocess.run(["sudo", "-n", "rm", "-rf", str(stage)], capture_output=True)
         shutil.rmtree(stage, ignore_errors=True)
@@ -888,11 +943,12 @@ def mounted_owners(tool, tree):
         assert lines.get("overlay") == "owner: Err.Ok PathKind.File Owner.Unknown false", lines
         assert lines.get("real-proc") == "owner: Err.Ok PathKind.Folder Owner.Shared false", lines
         assert lines.get("fake-proc") == "owner: Err.Ok PathKind.Folder Owner.Unknown false", lines
-        # Root's /usr: the system's in the initial user namespace (sudo), another owner's in the caller's own (the
-        # host's root is not mapped there); with a fake /proc the namespace cannot be shown to be the initial one.
-        want_root = "System" if how[0] == "sudo" else "Other"
+        # Root's /usr: the system's in the initial user namespace (sudo), Unknown in the caller's own (the host's root
+        # is not mapped there and shows as the overflow uid); with a fake /proc the namespace cannot be shown to be the
+        # initial one, so Unknown either way.
+        want_root = "System" if how[0] == "sudo" else "Unknown"
         assert lines.get("root-proc") == f"owner: Err.Ok PathKind.Folder Owner.{want_root} false", lines
-        assert lines.get("root-real") == f"owner: Err.Ok PathKind.Folder Owner.{'Unknown' if how[0] == 'sudo' else 'Other'} false", lines
+        assert lines.get("root-real") == "owner: Err.Ok PathKind.Folder Owner.Unknown false", lines
     finally:
         os.chmod(base / "acl", 0o700)
         if how[0] == "sudo":
