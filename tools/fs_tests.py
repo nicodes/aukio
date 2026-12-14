@@ -864,6 +864,10 @@ def unmapped_owners(tool):
         ran = []
         # `unshare -r`: inner 0 is the caller, nothing else is mapped.
         cases = {"unshare -r": ["unshare", "-r"]}
+        if subprocess.run(["unshare", "-r", "true"], capture_output=True).returncode != 0 and subprocess.run(
+                ["sudo", "-n", "true"], capture_output=True).returncode == 0:
+            # The same map, written by root from outside where the caller may not write its own (AppArmor).
+            cases = {"unshare -r map, by root": ["sudo", "-n", sys.executable, "-I", "-c", NS_ENTER, f"0 {uid} 1", "0"]}
         if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
             cases["keep-id"] = ["sudo", "-n", sys.executable, "-I", "-c", NS_ENTER, f"0 100001 1,1000 {uid} 1", "1000"]
         for name, enter in cases.items():
@@ -871,7 +875,7 @@ def unmapped_owners(tool):
             for path in ("/", "/usr", str(mine)):
                 done = subprocess.run([*enter, *views, path], capture_output=True, text=True)
                 got[path] = done.stdout.strip() or done.stderr.strip()
-            if name == "unshare -r" and not got["/"].startswith("owner: "):
+            if name.startswith("unshare -r") and not got["/"].startswith("owner: "):
                 print(f"ok fs: path_owner of unmapped owners ({name}) skipped ({got['/']})")
                 continue
             assert got["/"] == "owner: Err.Ok PathKind.Folder Owner.Unknown false", (name, got)
