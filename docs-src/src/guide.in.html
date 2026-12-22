@@ -1,0 +1,421 @@
+{{style}}
+<section>
+  <h2 id="basics">Getting started</h2>
+  <h3 id="task-table">The task table</h3>
+  <p>A task is a coroutine frame stored in an array. Your program declares one array of <code>aukio::Cell</code> per coroutine, inside a <code>root struct</code>, and a typed global to hold it. <code>aukio::spawn</code> finds the array whose element type matches the coroutine you pass, so the runtime knows nothing about your types.</p>
+  <h3 id="spawn-run">Spawning and running</h3>
+  <p><code>aukio::spawn(tasks, greet { "ada", 3 })</code> starts a task and returns an <code>aukio::Handle</code>. <code>aukio::spawn_detached</code> starts one nobody will read a result from. <code>aukio::run(tasks)</code> resumes tasks until none is left. A game or UI loop that keeps its own loop calls <code>aukio::wait_until(tasks, deadline_ns)</code> instead, and an embedded host calls <code>aukio::poll(tasks)</code>; see <a href="#own-loop">driving Aukio from your own loop</a>.</p>
+  {{file:gameloop-tasks.goose}}
+  {{file:gameloop-main.goose}}
+  <h3 id="results">Results</h3>
+  <p>A coroutine that returns a value hands it back through <code>aukio::take_result(tasks.greets, handle)</code>. Pass the task kind's own array so Goose can infer the result type. Taking the result of a task that has not finished aborts the program, and so does using a handle after its task slot was reused (<code>a stale task handle was used</code>). <code>aukio::detach</code> gives up a result, and <code>aukio::join(tasks, handle)</code> waits for another task to finish.</p>
+  <h3 id="cancellation">Cancellation</h3>
+  <p><code>aukio::cancel(tasks, handle, 50)</code> asks a task to stop: its next wait returns <code>aukio::Err.Cancelled</code> and a well-behaved task cleans up and returns. If it has not finished after the grace period in milliseconds, the runtime kills it and frees its slot. <code>aukio::kill</code> skips the grace. <code>aukio::shutdown(tasks, 1000)</code> cancels everything and runs until the tasks are gone or the deadline passes.</p>
+</section>
+<section>
+  <h2 id="waiting">Waiting, timeouts and channels</h2>
+  <h3 id="timeouts">Timeouts and select</h3>
+  <p><code>aukio::timeout(2000, read_reply { c })</code> runs a child coroutine but stops it after two seconds, and gives the child frame back with a verdict. <code>aukio::select2(a, b)</code> runs two children until one finishes. Both return the finished child frames, and you read a result with Goose's <code>result()</code>. Write a nested combinator as a frame literal, <code>aukio::timeout(1000, aukio::select2 { a, b })</code>, not as a call.</p>
+  {{file:timeouts-tasks.goose}}
+  <h3 id="channels">Channels</h3>
+  <p>A bounded <code>aukio::Channel</code> carries values between tasks. Make it with <code>aukio::channel&lt;T&gt;(capacity)</code>, send with <code>aukio::send</code> and receive with <code>aukio::recv&lt;T&gt;</code>, whose type argument is written out. <code>aukio::close_channel</code> lets receivers drain what is left and then see it closed.</p>
+  {{file:channels-tasks.goose}}
+  <h3 id="sync">Oneshot and notify</h3>
+  <p><code>aukio::Oneshot</code> carries one value, read with <code>aukio::recv_once</code>, and <code>aukio::Notify</code> wakes tasks that wait in <code>aukio::notified</code>. <code>aukio::join2</code> and <code>aukio::join3</code> run children until all finish, and <code>aukio::select3</code> picks the first of three. A combinator may wait on at most 8 interests across its children; nest the selects for more.</p>
+  <h3 id="timers">Timers</h3>
+  <p>Timers sit in a hierarchical wheel with one-millisecond ticks and exact nanosecond deadlines. <code>aukio::sleep_ns</code> and <code>aukio::sleep_until</code> are the precise forms, and <code>aukio::tick</code> with an <code>aukio::Missed</code> policy keeps a periodic loop on schedule when a tick is late.</p>
+  <h3 id="tcp">TCP: listen, accept, read and write</h3>
+  <p>On Linux (epoll) and macOS (kqueue) the stream and listener calls are real sockets. <code>aukio::tcp_listen(addr)</code> never waits: it returns the listener, or an error such as <code>aukio::Err.AddrInUse</code>. <code>aukio::accept</code> waits for a connection, <code>aukio::read(stream, buf)</code> reads into a slice you own and returns the byte count (0 at end of file), and <code>aukio::write_all</code> writes all of a slice, waiting while the system's buffer is full. Every buffer is yours: it lives in your connection pool, outside the coroutine's frame, so an idle connection costs its pool entry plus 127 bytes of runtime memory. The server below is <code>examples/echo</code>.</p>
+  {{file:echo-tasks.goose}}
+  <p>Address helpers build the <code>aukio::Addr</code> value: <code>aukio::any_v4</code>, <code>aukio::localhost_v4</code>, <code>aukio::any_v6</code>, <code>aukio::localhost_v6</code>, <code>aukio::addr_v4</code> and <code>aukio::parse_addr("10.0.0.7:5432")</code>, which also reads <code>[::1]:80</code>. Listen on port 0 and read the port back with <code>aukio::local_addr</code>. A listener on <code>any_v6</code> takes IPv6 connections only (the setting is explicit because its default differs between systems), so listen on <code>any_v4</code> as well for both. <code>aukio::set_nodelay</code> turns Nagle's algorithm off, and <code>aukio::peer_addr</code> names the other end.</p>
+  <h3 id="accept-backoff">Accepting and backing off</h3>
+  <p>One task at a time waits on a listener; to share connections, hand streams over a channel. When the process runs out of descriptors, <code>aukio::accept</code> returns <code>aukio::Err.TooManyFiles</code>; on Linux the connection stays queued (macOS may drop it). The listener can still be readable, so retrying at once would spin: sleep, as the echo server does (<code>aukio::sleep(50)</code>), and accept again. A connection a peer dropped before accept is skipped inside <code>aukio::accept</code>, and <code>aukio::Err.Again</code> only means the budget ran out, so loop.</p>
+  <h3 id="client">Connecting with a deadline</h3>
+  <p>A client makes the socket first, with <code>aukio::tcp_socket()</code>, then connects it with <code>aukio::connect(stream, addr)</code>. The socket is yours, so a deadline cannot leak it: run the connect under <code>aukio::timeout</code>, and close the stream yourself when the connect failed or the deadline passed. The example below keeps trying with a growing pause, sends a request, closes its writing half and reads the reply to the end. It runs on the simulation backend, so its output is the same on every run.</p>
+  {{file:client-tasks.goose}}
+  {{file:client-main.goose}}
+  {{output:client:mise exec -- goose run examples/client/main.goose}}
+  <h3 id="close">Closing gracefully</h3>
+  <p>Closing a socket that still has unread data sends a reset, and the peer sees <code>aukio::Err.Reset</code> instead of end of file. To end a conversation cleanly, call <code>aukio::shutdown_write</code> (the peer reads what you sent, then end of file), read until your own end of file, then <code>aukio::close</code>. Writing after <code>shutdown_write</code> fails with <code>aukio::Err.Closed</code>. A write that was stopped by <code>aukio::timeout</code> or a select leaves the stream in the middle of a message: close it. <code>aukio::close_listener</code> stops listening and drops connections still queued.</p>
+  <h3 id="handlers">Handler tasks and shutting down</h3>
+  <p>A server starts one task per connection with <code>aukio::spawn_detached</code>, or keeps the handle and waits for it later: <code>aukio::join(tasks, handle)</code>, or <code>aukio::join_token(aukio::token_of(handle))</code>, which needs no type and keeps a coroutine's frame the same size however many kinds of handler it can start. <code>aukio::shutdown(tasks, deadline_ms)</code> cancels every task, lets them clean up until the deadline, kills the rest and then closes every socket and listener that is still open, and kills and reaps every child process still running. A task blocked in <code>aukio::read</code> or <code>aukio::accept</code> returns <code>aukio::Err.Cancelled</code> when it is cancelled; its stream is still its own to close.</p>
+  <h3 id="platform-sockets">Platform notes</h3>
+  <p>Linux registers each socket once, edge triggered (<code>EPOLLET</code>), and macOS does the same with <code>EV_CLEAR</code>. A call tries the system call only when the cached readiness says it can succeed, so an echo round trip costs one read and one write. Writes never raise <code>SIGPIPE</code> (<code>MSG_NOSIGNAL</code> on Linux, <code>SO_NOSIGPIPE</code> on macOS, and the signal is ignored when the backend starts). Listeners reuse their address, so a restarted server does not wait out old connections; pass <code>reuse_port</code> to <code>aukio::tcp_listen</code> to let several listeners share a port. macOS has no <code>accept4</code> or <code>SOCK_NONBLOCK</code>, so Aukio sets the flags with <code>fcntl</code> and checks at start-up that they took. On macOS, a connection can take a moment to appear at <code>accept</code> after a local <code>connect</code> returns; <code>aukio::accept</code> waits for it. Windows reports <code>aukio::Err.Unsupported</code> from <code>aukio::tcp_listen</code> and <code>aukio::tcp_socket</code> for now.</p>
+  <h3 id="measured">How it compares with Tokio</h3>
+  <p>The comparison is a measurement and not a gate. <code>mise run bench -- echo</code> builds <code>benchmarks/echo</code> and a Tokio current-thread echo server, drives both with the same open-loop load generator (its latencies are measured from each request's intended send time, so a slow server is charged for the delay), and prints round-trip times, latency against request rate, CPU per request and memory with many idle connections. Run it on a quiet machine of your own; the numbers depend on it. Results from the maintainers' machine are in the <a href="https://github.com/nicodes/aukio/releases/tag/v0.2.0">v0.2.0 release notes</a>.</p>
+  <p><code>mise run bench -- micro</code> compares the runtime itself with Tokio's current-thread runtime on spawn and join, channels, wake latency, timers and idle task memory, running the programs interleaved and printing medians with the spread. December 12, 2026, Aukio v0.6.0, Linux under WSL2 on a machine shared with other jobs; compare rows, not absolute values.</p>
+  <div class="table-scroll"><table>
+    <thead><tr><th>Workload (ns per operation unless stated)</th><th>Aukio</th><th>Tokio</th></tr></thead>
+    <tbody>
+      <tr><td>spawn and join, one at a time</td><td>213</td><td>492</td></tr>
+      <tr><td>spawn and join, batches of 1,000</td><td>254</td><td>192</td></tr>
+      <tr><td>channel send and receive</td><td>14</td><td>71</td></tr>
+      <tr><td>Notify ping-pong round trip</td><td>227</td><td>443</td></tr>
+      <tr><td>100,000 timers armed in one millisecond: arm / fire</td><td>107 / 60</td><td>520 / 305</td></tr>
+      <tr><td>1,000,000 timers armed in one millisecond: arm / fire</td><td>104 / 74</td><td>559 / 248</td></tr>
+      <tr><td>100,000 timers spread over 5 s, CPU in all</td><td>1,410 ms</td><td>270 ms</td></tr>
+      <tr><td>idle sleeping task, bytes</td><td>156</td><td>392</td></tr>
+    </tbody>
+  </table></div>
+  <p>Aukio arms the operating system's timer for the exact earliest deadline, so timers spread over time cost more CPU than Tokio's millisecond-rounded wakeups; the wait ends on the dot, which is what simulations and game loops want. <code>aukio::wait_readable</code> lets a server wait for a connection's first byte without holding a read buffer.</p>
+  <h3 id="from-tokio">Coming from Tokio</h3>
+  <div class="table-scroll"><table>
+    <thead><tr><th>Tokio</th><th>Aukio</th></tr></thead>
+    <tbody>
+      <tr><td><code>#[tokio::main]</code></td><td><code>aukio::run(tasks)</code> in <code>main</code>; the program declares its task table</td></tr>
+      <tr><td><code>tokio::spawn</code>, <code>JoinHandle</code></td><td><code>aukio::spawn</code>, <code>aukio::Handle</code>, <code>aukio::join</code>, <code>aukio::take_result</code></td></tr>
+      <tr><td><code>JoinHandle::abort</code></td><td><code>aukio::cancel</code> (cooperative, with a grace period) or <code>aukio::kill</code></td></tr>
+      <tr><td><code>sleep</code>, <code>interval</code></td><td><code>aukio::sleep</code>, <code>aukio::tick</code></td></tr>
+      <tr><td><code>timeout</code></td><td><code>aukio::timeout</code>, which hands back the child's frame and whether it finished</td></tr>
+      <tr><td><code>select!</code>, <code>join!</code></td><td><code>aukio::select2</code>, <code>aukio::select3</code>, <code>aukio::join2</code>, <code>aukio::join3</code></td></tr>
+      <tr><td><code>TcpListener::bind</code>, <code>accept</code></td><td><code>aukio::tcp_listen</code>, <code>aukio::accept</code></td></tr>
+      <tr><td><code>TcpStream::connect</code></td><td><code>aukio::tcp_socket</code> and <code>aukio::connect</code>, so a timeout cannot leak the socket</td></tr>
+      <tr><td><code>AsyncRead</code>, <code>AsyncWrite</code></td><td><code>aukio::read</code>, <code>aukio::write</code>, <code>aukio::write_all</code> into slices you own</td></tr>
+      <tr><td><code>mpsc::channel</code>, <code>oneshot</code>, <code>Notify</code></td><td><code>aukio::channel</code>, <code>aukio::Oneshot</code>, <code>aukio::Notify</code></td></tr>
+      <tr><td><code>tokio::process::Command</code>, <code>Child</code></td><td><code>aukio::command</code>, <code>aukio::spawn_process</code>, <code>aukio::wait_child</code>, <code>aukio::read_line</code>, <code>aukio::write_pipe_all</code></td></tr>
+      <tr><td><code>tokio::time::pause</code></td><td><code>aukio_testing::use_sim</code> with its virtual clock</td></tr>
+    </tbody>
+  </table></div>
+  <p>Differences that matter: every Aukio loop is single threaded; coroutines are <code>aukio::*</code> functions; buffers live in your own storage, not in the coroutine; and there is no unbounded channel.</p>
+</section>
+<section>
+  <h2 id="processes">Child processes</h2>
+  <h3 id="spawn-child">Starting a child</h3>
+  <p>Build a command with <code>aukio::command(program)</code>, add arguments with <code>aukio::arg</code>, change the environment with <code>aukio::set_env</code>, <code>aukio::remove_env</code> and <code>aukio::clear_env</code>, and the directory with <code>aukio::current_dir</code> (a relative one is taken from the parent's directory; one that does not exist is <code>aukio::Err.Invalid</code>). Each standard stream is an <code>aukio::Stdio</code>: <code>Null</code> (the default), <code>Pipe</code> or <code>Inherit</code>, set with <code>aukio::set_stdin</code>, <code>aukio::set_stdout</code> and <code>aukio::set_stderr</code>. <code>aukio::spawn_process(cmd)</code> starts the child and returns an <code>aukio::Spawned</code>: an error, or an <code>aukio::Child</code> with its pipes. It never waits, and it consumes the command whatever happens; <code>aukio::discard_command</code> drops one you decide not to start. A program name without a path separator is looked up on the PATH, the child's own when the command sets one, the way <code>execvp</code> does, and <code>aukio::find_program(name, out)</code> does the same lookup without running anything, to tell whether a program is installed and where. The program found, by a lookup or as a relative path, is made absolute against the parent's directory before the child starts, so <code>aukio::current_dir</code> never changes which program runs. A missing program is <code>aukio::Err.NotFound</code>.</p>
+  <h3 id="pipes">Reading and writing</h3>
+  <p><code>aukio::read_pipe</code> reads what is there into a slice you own (0 at the end), <code>aukio::write_pipe_all</code> writes all of a slice, waiting while the pipe is full, and <code>aukio::close_pipe</code> closes your end; closing the child's stdin is how it learns that no more input comes. A task waiting on a pipe that another task closes gets <code>aukio::Err.Closed</code>; sockets closed with <code>aukio::close</code> or <code>aukio::close_listener</code> do the same. <code>aukio::read_line</code> reads one line, without its line break, and <code>aukio::read_until(pipe, delim, out)</code> reads up to any delimiter byte, such as NUL for NUL-delimited messages. Both return an <code>aukio::Line</code>: the byte count, whether the delimiter ended it, and the error. A message longer than <code>out</code> comes in parts of <code>out.len</code> bytes, every one of them <code>aukio::Err.Invalid</code>: the parts before the last are not delimited, and the last part, the one the delimiter ends, is <code>aukio::Err.Invalid</code> with <code>delimited</code> true (or not delimited, when the stream ended first). So <code>aukio::Err.Ok</code> with <code>delimited</code> true is always a whole message that fit, the length of <code>out</code> is the maximum message size, and the call after the last part starts the next message. Bytes read past the delimiter stay in the runtime for the next call, so a read stopped by <code>aukio::timeout</code> or cancellation loses nothing. The example below supervises a line-oriented child, a small Goose program, over its stdin and stdout.</p>
+  {{file:supervisor-tasks.goose}}
+  {{file:supervisor-main.goose}}
+  {{file:supervisor-engine.goose}}
+  {{output:supervisor:mise exec -- goose run examples/supervisor/main.goose}}
+  <h3 id="extra-pipes">Extra pipes</h3>
+  <p><code>aukio::extra_pipe(cmd, 3, aukio::Flow.ToChild)</code> adds a pipe beyond the standard three, which the child finds as descriptor 3. It returns an <code>aukio::ExtraPipe</code> holding the parent's <code>aukio::Pipe</code>, read and written with the same coroutines, and the number the child knows it by. Up to 8 extra pipes may use descriptors 3 to 255. The number is the descriptor on Linux and macOS. On Windows it is the value of the pipe handle the child inherits, which is what a program that takes handle numbers on its command line wants, and the pipe is also the child's C runtime descriptor 3, for a program that reads descriptors. Put the number on the command line before spawning:</p>
+  <pre tabindex="0"><code>let cmd = aukio::command(program);
+let to = aukio::extra_pipe(cmd, 3, aukio::Flow.ToChild);      // the child reads commands here
+let from = aukio::extra_pipe(cmd, 4, aukio::Flow.FromChild);  // and writes replies here
+aukio::arg(cmd, number_text(to.number));                      // your own formatting
+aukio::arg(cmd, number_text(from.number));
+var c = cmd;
+var child = aukio::spawn_process(c).child;
+aukio::write_pipe_all(to.pipe, request);                      // a NUL-terminated message
+let reply = aukio::read_until(from.pipe, 0, message);         // `message` may be megabytes long</code></pre>
+  <p>The child inherits nothing else: every other descriptor is closed in it on Linux and macOS, and on Windows only the listed handles are inherited.</p>
+  <h3 id="stopping">Waiting and stopping</h3>
+  <p><code>aukio::wait_child</code> waits for the child to end and returns an <code>aukio::Exit</code>: the exit code, or the signal that ended it with code -1. <code>aukio::try_wait</code> asks without waiting and returns <code>aukio::Err.Again</code> while the child runs. <code>aukio::terminate_child</code> asks it to stop (SIGTERM), <code>aukio::kill_child</code> ends it (SIGKILL), and <code>aukio::stop_child(child, grace_ms)</code> does both: terminate, wait up to the grace period, then kill. Signals go to the child's whole process group, so whatever it started ends with it. <code>aukio::release_child</code> frees the runtime's record, killing a child still running and closing its pipes; it never waits, and the runtime reaps the killed child from its loop: it looks every 10 ms for a second after the last release or reap, then once a second, so a released child that never dies (one stuck in uninterruptible sleep, say) wakes the loop once a second for as long as it lives. On Linux and macOS an exit status that someone else collected (a <code>waitpid(-1)</code> elsewhere in the program) is <code>aukio::Err.Os</code> with <code>ECHILD</code> (10), not a made-up exit, and that child is never signalled again, since its process id may already belong to another process. Use <code>aukio::child_id</code> for its process id. A child outlives the task that started it: when a supervising task is cancelled, it should stop its child in its cancel path, as <code>aukio::stop_child</code> continues after a cancel by killing.</p>
+  <h3 id="terminal-safety">A full-screen terminal stays yours</h3>
+  <p>Every child starts in a session or process group of its own with no controlling terminal (Linux and macOS) and, on Windows, with no console of the parent's unless one of its streams is inherited from it. With the default <code>Null</code> streams it cannot read the keyboard or write over the parent's screen, and Ctrl+C in the parent's terminal does not reach it. Only <code>aukio::Stdio.Inherit</code> hands it the parent's streams.</p>
+  <h3 id="sim-children">Scripted children in tests</h3>
+  <p>Under <code>aukio_testing::use_sim</code>, <code>aukio::spawn_process</code> starts a scripted child instead: <code>aukio_testing::script(name)</code> declares one that a command for <code>name</code> starts, <code>aukio_testing::script_output</code> writes data to its stdout, stderr or an extra pipe at a virtual time, <code>aukio_testing::script_exit</code> and <code>aukio_testing::script_exit_on_eof</code> end it, and <code>aukio_testing::script_ignore_terminate</code> makes it ignore terminate. Afterwards <code>aukio_testing::script_input</code>, <code>aukio_testing::script_input_closed</code>, <code>aukio_testing::script_args</code>, <code>aukio_testing::script_started</code> and <code>aukio_testing::script_ended</code> tell what the supervisor did. The repository's <code>tests/unit/process.goose</code> is such a test. A script behaves like a child that writes its output with blocking writes: while an output does not fit in the pipe it reads none of its input and does not exit, so a supervisor that writes everything before it reads waits forever, as it would with a real child; only a terminate or kill ends a blocked script, dropping what it had not written. The simulated pipes hold 16 KiB (<code>aukio_testing::stream_capacity</code>, set before the spawn, changes it) where real ones hold 64 KiB on Linux and macOS, so a test finds such a deadlock with less data. What a script does with its input is not scripted: it takes it as soon as it is not blocked writing, so a supervisor that pushes a lot of input into a script that never reads sees no backpressure in the simulation, where a real child's pipe would fill at 64 KiB and make the writes wait.</p>
+  <h3 id="platform-processes">Platform notes</h3>
+  <ul>
+    <li><strong>Linux</strong> starts a child with <code>fork</code> and <code>execve</code>; the arguments, the environment and every path are prepared before the fork, and between fork and exec the child makes only async-signal-safe system calls and allocates nothing. Before exec it starts a new session, asks to be killed when the parent dies (<code>PR_SET_PDEATHSIG</code>), closes or marks close-on-exec every descriptor except its own (<code>close_range</code>, Linux 5.11; on older kernels by listing <code>/proc/self/fd</code>, or every number up to the descriptor limit when <code>/proc</code> is missing or cannot be listed), and gets back the signal mask and SIGPIPE setting the program started with. Its exit is watched through a pidfd in epoll (Linux 5.3); without pidfds a waited-for child is checked every 10 ms. If the program started with SIGCHLD ignored, the backend sets it back to the default, since the system would otherwise discard every exit status.</li>
+    <li><strong>macOS</strong> uses <code>posix_spawn</code> with <code>POSIX_SPAWN_SETSID</code> and <code>POSIX_SPAWN_CLOEXEC_DEFAULT</code> (macOS 10.15 or later) and watches the exit with kqueue's <code>EVFILT_PROC</code>. As on Linux, an ignored SIGCHLD is set back to the default, and the child gets SIGPIPE as the program started with it.</li>
+    <li><strong>Windows</strong> uses <code>CreateProcessW</code> with an explicit handle list, starts the child suspended, puts it in a job object of its own that kills everything in it when closed, and then resumes it; when the system refuses the job, the suspended child is ended and the spawn fails with the system's error, since nothing could end what it starts. So where the parent itself runs in a job that forbids nested jobs or breakaway (older Windows, or a job set up that way), Aukio cannot start children at all. The environment block is sorted by name, ignoring case, as Windows requires. Pipes are overlapped named pipes. Windows has no signals: terminate and kill both end the job at once, and the exit reports the signal Aukio asked for. Batch files (<code>.bat</code>, <code>.cmd</code>, also with trailing dots or spaces, which Windows drops) are refused with <code>aukio::Err.Unsupported</code>, because their arguments cannot be quoted safely; run <code>cmd.exe</code> yourself if you need one.</li>
+    <li><strong>When a child ends</strong> (Linux and macOS), whatever is left in its process group is killed before it is reaped, so nothing it started outlives it and no zombie stays. A grandchild that started its own session escapes this, as it would anywhere.</li>
+    <li><strong>At <code>aukio::shutdown</code></strong>, once the tasks are gone or the deadline passed, every child still running is killed with its group or job and reaped (shutdown waits up to 50 ms for that, the only place the runtime waits for a child), and its pipes are closed; its record stays until <code>aukio::release_child</code>. For a graceful stop, let the supervising task call <code>aukio::stop_child</code> when it is cancelled.</li>
+    <li><strong>If the program itself is killed outright</strong>, Linux kills its direct children (not their own children) and Windows kills every job, so whole trees. macOS has no such mechanism: a child keeps running and sees its pipes end, which a well-behaved child treats as a reason to exit.</li>
+  </ul>
+</section>
+<section>
+  <h2 id="files">Files and folders safe against links</h2>
+  <h3 id="files-why">The calls</h3>
+  <p>A program that makes a private working folder, removes it afterwards, and clears away folders left by a copy of itself that was killed needs more than a recursive delete. A link planted in the tree, or put there while the removal runs, must never send the removal outside it. And the question "is the program that made this folder still alive" needs an answer that the system keeps honest. Aukio has plain calls for this. They block while they work, need no task table, and still use the real file system under the simulation backend.</p>
+  <ul>
+    <li><code>aukio::path_kind(path)</code> says what is at a path without following a link there. It returns an <code>aukio::PathInfo</code> holding an error and an <code>aukio::PathKind</code>: <code>Missing</code>, <code>File</code>, <code>Folder</code>, <code>Link</code> or <code>Other</code>. On Windows every reparse point (symbolic link, junction, mount point, cloud placeholder) is a <code>Link</code>. The answer can be out of date as soon as it is given, so never use it to decide whether to follow a path.</li>
+    <li><code>aukio::path_owner(path)</code> says, without following a link there, who owns what is at a path and whether anyone else may write to it. It returns an <code>aukio::OwnerInfo</code> holding an error, the <code>PathKind</code>, an <code>aukio::Owner</code> and <code>sticky</code>. The owner is one of these:
+      <ul>
+        <li><code>Private</code>: yours, and no one else may write to it.</li>
+        <li><code>Shared</code>: yours, but someone else may write to it.</li>
+        <li><code>System</code>: the system's, and no one else may write to it (since v0.9.0).</li>
+        <li><code>SystemShared</code>: the system's, but someone else may write to it, as with <code>/tmp</code> (since v0.9.0).</li>
+        <li><code>Other</code>: another user's.</li>
+        <li><code>Unknown</code>: a link, an access list it cannot read, a file system whose owners are made up, an unmapped user namespace, or on Linux an owner your user namespace does not map.</li>
+      </ul>
+      <code>sticky</code> is true for a folder of yours or the system's that lets others add entries but not remove or rename anyone else's. See <a href="#files-owner">Is a folder yours alone?</a></li>
+    <li><code>aukio::read_link(path, out)</code> reads where one link points, without following anything (since v0.9.0). See <a href="#files-links">Reading a link</a>.</li>
+    <li><code>aukio::open_folder(path)</code>, <code>aukio::read_folder(folder, names, bounds)</code> and <code>aukio::close_folder(folder)</code> list a folder one bounded read at a time, without following a link at the path. See <a href="#files-listing">Listing a folder a piece at a time</a>.</li>
+    <li><code>aukio::create_private_dir(path)</code> creates exactly one folder that only the calling user can use. If anything is already at the path, a dangling link included, it fails with <code>existed</code> set. <code>Ok</code> means that a folder of yours was at the path, empty and owner-only, when the call returned: on Linux and macOS mode 0700 whatever the umask, never wider at any moment. The call never changes the umask.</li>
+    <li><code>aukio::remove_tree(path, limits, failure)</code> removes a file, a link (the link itself), or a folder with everything in it. It never follows a link and never enters a mount point.</li>
+    <li><code>aukio::try_lock_file(path)</code> takes an exclusive lock on a lock file, creating it owner-only when it is missing, and checks that the path still names the file it locked. <code>Err.Again</code> means someone else holds the lock. The system drops a lock when its holder ends, however it ends, so "is the owner alive" becomes "can I take its lock".</li>
+    <li><code>aukio::unlock_file(lock)</code> releases a lock. <code>aukio::remove_locked_file(lock, path)</code> deletes the lock file, but only if the path still names the file it locked, and then releases the lock. Both take the <code>aukio::FileLock</code> by reference and clear it. A lock that is not held is ignored, so a stale copy can never close a descriptor that now belongs to something else.</li>
+  </ul>
+  <p id="files-paths">Every one of these calls reads a path the same way. Trailing separators are dropped (<code>/</code>, and on Windows <code>\</code> too), so <code>dir/</code> and <code>dir//</code> name <code>dir</code> itself, and a link there is the link, never what it points to. A path whose last component is <code>.</code> or <code>..</code> is refused with <code>Err.Invalid</code>, since it names a folder only by going through the one before it. A root (<code>/</code>, <code>C:\</code>) keeps its separator. Links in the parent folders are followed, as with any path. Before v0.8.0, <code>path_kind</code> resolved <code>link/</code> and <code>link/.</code> through the link and reported what it points to.</p>
+  <h3 id="files-recipe">A private folder whose owner can be checked</h3>
+  <p>Take the lock first, then make the folder, and hold the lock for as long as the folder is in use. Another copy of the program that finds a lock file tries to take its lock. If it gets the lock, the owner is gone: it removes the folder, then the lock file through the lock. Keep both in a folder only the user can write, such as a per-user cache folder, not the shared temporary folder.</p>
+  <pre tabindex="0"><code>// Making one: `name` is new and random, never reused.
+var lock = aukio::try_lock_file(lock_path);              // "&lt;cache&gt;/browser-&lt;name&gt;.lock"
+guard lock.err == aukio::Err.Ok else { return; }          // Again: pick another name
+let made = aukio::create_private_dir(folder_path);       // "&lt;cache&gt;/browser-&lt;name&gt;"
+guard made.err == aukio::Err.Ok else { aukio::unlock_file(lock.lock); return; }
+// ... use the folder, holding the lock; when done:
+aukio::remove_tree(folder_path, aukio::TreeLimits {}, failure);
+aukio::remove_locked_file(lock.lock, lock_path);
+
+// Clearing stale ones: for each "browser-*.lock" in the cache folder.
+var other = aukio::try_lock_file(stale_lock_path);
+if other.err == aukio::Err.Ok {                           // its owner is gone
+    let r = aukio::remove_tree(stale_folder_path, aukio::TreeLimits {}, failure);
+    if r.end == aukio::TreeEnd.Done || r.end == aukio::TreeEnd.Missing {
+        aukio::remove_locked_file(other.lock, stale_lock_path);
+    } else {
+        aukio::unlock_file(other.lock);                    // try again another time
+    }
+}</code></pre>
+  <p>Between programs that all use these calls, this guarantees:</p>
+  <ul>
+    <li>A folder made after its lock was taken is never removed while its maker lives.</li>
+    <li>A lock file that a sweeper removes is always the very file the sweeper locked.</li>
+  </ul>
+  <p>It holds because:</p>
+  <ul>
+    <li><code>try_lock_file</code> returns a lock only after checking, with the lock held, that the path still names the locked file (device and inode; volume and file id on Windows). This catches a lock file that a sweeper deleted between the opener's open and its lock. In that case the call opens the path again, a few times at most, and then reports <code>Again</code>.</li>
+    <li>While that lock is held, no other caller can lock the file, so none can remove it with <code>remove_locked_file</code>.</li>
+    <li>The sweeper removes the folder before the lock file, so a folder never outlives the file that says whether its owner lives.</li>
+  </ul>
+  <p>Aukio's tests run a starter against two hostile sweepers for thousands of rounds, with the sweepers locking lock files just as the starter creates them. No live folder is ever lost and nothing is left behind. Without the identity check, the same test loses live folders in every run. Give every folder a new name: a sweeper can create a lock file for a name nobody uses any more, take its lock, find no folder, and remove the lock file again. That is harmless, but only while no new owner can choose the same name.</p>
+  <p>There is no separate call to remove one file. <code>remove_tree</code> on a file or link path removes exactly that entry without following it, and <code>remove_locked_file</code> covers lock files.</p>
+  <h3 id="remove-tree">Removing a tree</h3>
+  <p><code>aukio::remove_tree</code> resolves the path you give it once, to open the folder that holds it. Below that it never resolves a path again:</p>
+  <ul>
+    <li>Every entry is opened relative to its open folder.</li>
+    <li>A folder is entered only through an open that refuses a link at that very moment.</li>
+    <li>Everything else, links included, is removed as an entry.</li>
+  </ul>
+  <p>It never enters a mount point, the root included, and counts each one as a failure with <code>Err.Unsupported</code>, leaving it in place. Links in the path's own parent folders are followed like in any path, so pass a path whose parents only trusted users can change.</p>
+  <p>It removes what the calling user may remove and carries on past what it may not: an entry in a read-only folder, a folder it may not list, another user's file in a sticky shared folder. Those are counted in <code>failed</code>. The first one's error is in <code>err</code>, and its path, relative to the root, is in the first <code>failure_n</code> bytes of the <code>failure</code> slice you passed. The folders above a failure stay. The result's <code>end</code> is one of:</p>
+  <ul>
+    <li><code>Done</code>: everything was removed.</li>
+    <li><code>Missing</code>: nothing was there.</li>
+    <li><code>EntryLimit</code>: it reached <code>max_entries</code> after removing at least one entry. Call again.</li>
+    <li><code>DepthLimit</code>: folders deeper than <code>max_depth</code> were left (this wins over <code>Failed</code>).</li>
+    <li><code>Failed</code>: some entries could not be removed.</li>
+  </ul>
+  <p>The result's <code>stopped</code> is true when the call ended before it had seen the whole tree as it is now. Either it reached <code>max_entries</code>, or another process changed the tree under it in a way it could not follow to the end. With <code>EntryLimit</code> it always is. With <code>DepthLimit</code> or <code>Failed</code> it means removable entries may remain: entries it could not remove filled the limit before the call removed anything, or a folder kept changing while the call removed it (then <code>err</code> is <code>Err.Again</code>). Without <code>stopped</code>, <code>DepthLimit</code> and <code>Failed</code> mean the call saw the whole tree (within <code>max_depth</code>) and what is left cannot be removed.</p>
+  <p>Other processes may remove or replace entries in the tree while a call runs. An entry or folder found gone counts as removed, and a folder removed after the call opened it is not a failure. A folder whose name holds something else by the time the call removes it (a file, another folder, new entries) is looked at once more as what it is now. If it changes again, or it is the root, the call ends with <code>stopped</code> set. So such a change never causes a final result without <code>stopped</code>. On Windows, an entry that another process has open without sharing deletion (a removal or creation in progress, an indexer, a scanner) is retried for at most 20 ms, and all such waits in one call add up to at most 50 ms; after that it counts as a failure at once, so a tree full of held entries cannot hold up a loop.</p>
+  <p><code>aukio::TreeLimits</code> bounds the work:</p>
+  <ul>
+    <li><code>max_entries</code> (100,000 by default) counts the entries a call deals with: every entry removed, failed, found gone or left at the depth limit, and every folder removed. Entering a folder is not counted. So a call that stops at the limit has always dealt with at least one entry, however deep the first one is.</li>
+    <li><code>max_depth</code> (64 by default, at most 1024) is how deep below the root it goes. A folder deeper than that is left, with its parents, and the result is <code>DepthLimit</code>.</li>
+  </ul>
+  <p>Folders are read a bounded chunk at a time: at most 4 KiB of names, about 170 entries, per read. So whatever the size of a folder, one call makes at most <code>max_entries</code> removals plus one folder removal per level it leaves, opens at most <code>max_entries</code> + <code>max_depth</code> folders, and makes about as many folder reads. It holds one open descriptor and one chunk, about 8 KiB, per level. A deep tree therefore needs as many free descriptors as it has levels; macOS allows 256 by default.</p>
+  <p>On Linux a call costs about 10 µs per entry removed: 30,000 files in one folder take about 0.25 s. A call with <code>max_entries</code> of 5 on a folder of 200,000 entries takes about 0.15 ms. In a game loop, pass a <code>max_entries</code> of a few hundred and call it once per frame while it returns <code>EntryLimit</code>; any other result is final. Each call starts again from the root; entries already removed cost nothing. Every call that returns <code>EntryLimit</code> has removed at least one entry, so the loop always ends: with a limit of <code>n</code>, a tree of <code>e</code> entries takes about <code>e / n</code> calls. Entries a call cannot remove are met again by every later call and count against its limit. When the loop ends with <code>DepthLimit</code> or <code>Failed</code> and <code>stopped</code> set, removable entries may remain: raise the limit once (the default 100,000, or more) and call again before accepting what is left; <code>failure</code> and <code>err</code> say what was in the way. Without <code>stopped</code>, a larger limit removes nothing more.</p>
+  <pre tabindex="0"><code>var failure: u8[1024] = [0; 1024];
+// Once per frame, while the previous call returned EntryLimit:
+let r = aukio::remove_tree(path, aukio::TreeLimits { 300, 64 }, failure);
+if r.end == aukio::TreeEnd.EntryLimit { return; }                   // more next frame
+// Final. With r.stopped, removable entries may remain: call once more with
+// the default limit before accepting what is left.
+if r.failed > 0 { print("left: ", failure[..r.failure_n], " ", r.err, " stopped: ", r.stopped); }</code></pre>
+  <h3 id="files-owner">Is a folder yours alone?</h3>
+  <p>A folder you did not make, such as a cache folder that was already there, is only as safe as the people who can write to it. Someone else who can write to it can delete a lock file you hold, so that another copy of your program removes a folder still in use, or rename your folder away and put one of their own at its name. <code>aukio::path_owner</code> tells you whether an existing folder is yours alone:</p>
+  <pre tabindex="0"><code>let o = aukio::path_owner(cache_path);
+if o.err != aukio::Err.Ok { return; }
+match o.owner {
+    Private => {},                                   // yours, and no one else may change it
+    Shared => { refuse("others can write to it: chmod go-w it"); },
+    System => { refuse("it is the system's, not yours"); },  // fine for a folder above yours
+    SystemShared => { refuse("others can write to it"); },
+    Other => { refuse("it belongs to another user"); },
+    Unknown => { log("could not establish that the folder is private"); },  // or refuse
+}</code></pre>
+  <p><code>System</code> and <code>SystemShared</code> are new in v0.9.0. Before, the system's entries were <code>Other</code>. That changes code written for v0.8:</p>
+  <ul>
+    <li>A <code>match</code> on <code>Owner</code> without arms for them no longer compiles. Add the arms.</li>
+    <li>An <code>if</code> chain that names only the values it refuses (<code>Shared</code>, <code>Other</code>) now lets <code>System</code> and <code>SystemShared</code> through without a word. Name the values you accept instead, and refuse the rest.</li>
+  </ul>
+  <p>It answers for that entry only. Whoever may write to its parent folder can still rename it away. So walk down to the folder you will use:</p>
+  <ul>
+    <li>Start from the file-system root, or from the first folder you have to trust, such as your home folder or the per-user cache folder the system names. Its own parents must be <code>Private</code> or <code>System</code>, or someone else can swap it.</li>
+    <li>A <code>SystemShared</code> folder with <code>sticky</code>, such as <code>/tmp</code>, is safe to pass through only to a folder of yours: others may add names there but cannot remove or rename your <code>Private</code> folder. Any other <code>SystemShared</code> folder is not safe to pass.</li>
+    <li>Check every folder you did not make, from there down to the folder you will use, and give each path in a plain form: no trailing <code>/.</code> or <code>/..</code>, which are refused (see <a href="#files-paths">how paths are read</a>).</li>
+    <li>A folder is only <code>Private</code> if what you create in it will be too. An entry that only passes on to new children and lets anyone else write (a Linux default access list, an inheritable <code>allow</code> entry on macOS or Windows) makes the folder <code>Shared</code>.</li>
+    <li>Some file systems report owners and modes they do not enforce: network file systems, the Windows drives of WSL, FAT and exFAT drives, FUSE file systems. There the answer is <code>Unknown</code>. Decide what <code>Unknown</code> means for you. A program that must still work in a home folder on NFS can go on and log that it could not establish that the folder is private.</li>
+  </ul>
+  <p><code>Private</code> means:</p>
+  <ul>
+    <li><strong>Linux:</strong> the effective user owns it and its mode gives no write permission to group or others. A POSIX access list cannot widen that, because with one the group bits are its mask. A folder's default access list must not let anyone else write either. The file system is one of ext2, ext3, ext4, xfs, btrfs, tmpfs, f2fs, zfs or bcachefs; on any other (NFS, CIFS, WSL's <code>/mnt/c</code>, FAT, exFAT, NTFS, FUSE) the answer is <code>Unknown</code>, so a home folder on NFS is <code>Unknown</code>. So is overlayfs (since v0.8.1): it shows the owners and modes of its layers, and a lower layer can be any file system, a Windows drive included. Inside a container whose root is an overlay, keep what must be checked on a volume of one of the listed types. It is <code>Unknown</code> too in a user namespace without a mapping for the process's user, where every file seems to be the overflow user's, the process's own user included.</li>
+    <li><strong>macOS:</strong> the same, and no <code>allow</code> entry of its extended access list, inheritable ones included, gives anyone else more than reading, listing, searching or executing. <code>deny</code> entries, like the <code>everyone deny delete</code> of a home folder, are fine. The volume is APFS or HFS+ and not mounted to ignore ownership; on any other (FAT, exFAT, SMB, NFS, WebDAV, AFP, FUSE) the answer is <code>Unknown</code>.</li>
+    <li><strong>Windows:</strong> the owner is your account, or your token's default owner (the Administrators group when you run elevated), and no entry of its access list, inheritable ones included, lets anyone else write, append, delete, change attributes or permissions, or take ownership. SYSTEM, Administrators, TrustedInstaller (since v0.9.0) and OWNER RIGHTS are not counted: they can take anything anyway, as root can elsewhere. Nor is CREATOR OWNER in an entry for new children only, since that is whoever creates the child. A missing access list (anyone may do anything) is <code>Shared</code>. A volume without access lists (FAT, exFAT) is <code>Unknown</code>.</li>
+  </ul>
+  <p><code>System</code> and <code>SystemShared</code> use the same test, with the system in your place. The system is uid 0 on Linux and macOS, and SYSTEM, the Administrators group or TrustedInstaller on Windows. When you run as root, root's entries are yours: <code>Private</code> or <code>Shared</code>. On Linux uid 0 is the system only in the initial user namespace. In any other, such as a rootless container whose root is an ordinary user of the host, an entry of uid 0 that is not yours is <code>Unknown</code>. The same goes when the namespace cannot be shown to be the initial one: <code>/proc/self/ns/user</code> must be the initial namespace's file, on nsfs, and <code>/proc/self/uid_map</code>, on procfs, must map 0 to 0. A namespace made by the real root reports <code>Unknown</code> for root's entries even when its map is <code>0 0 N</code>, because it is not the initial namespace. Outside the initial namespace, an entry owned by the overflow uid (<code>/proc/sys/kernel/overflowuid</code>, read on procfs, else 65534) is <code>Unknown</code> too: it stands for any owner the namespace does not map, such as the host's root seen from toolbox, distrobox, rootless podman, bwrap or flatpak, whose real owner is not visible from there (since v0.9.1; before, <code>Other</code>). In the initial namespace every uid is mapped, so a folder of the real overflow user is <code>Other</code>. The rule of v0.8.0 still holds: when you run as the overflow uid (an unmapped namespace), everything is <code>Unknown</code>. That check trusts the process's own <code>/proc</code>: whoever controls the caller's mount namespace can forge it (and could already bind anything over the path being asked about), so <code>System</code> is only as good as the mount namespace the process runs in. Your own entries are judged the same way in any namespace. On Windows, when you run elevated, the Administrators group is your token's default owner, so what it owns is yours too. Any other owner is <code>Other</code>, whatever the permissions.</p>
+  <p><code>sticky</code> is false for files, links, <code>Other</code> and <code>Unknown</code>, and whenever it cannot be shown. Otherwise it means:</p>
+  <ul>
+    <li><strong>Linux and macOS:</strong> the folder has the sticky bit (<code>S_ISVTX</code>), as <code>/tmp</code> and <code>/var/tmp</code> do. Only an entry's owner, the folder's owner and root may then remove or rename an entry.</li>
+    <li><strong>Windows:</strong> someone else may write to the folder (<code>Shared</code> or <code>SystemShared</code>). On top of that, every allowing entry of its access list that applies to the folder itself (not an entry for new children only) and names anyone but you and the system grants nothing beyond these rights:
+      <ul>
+        <li>listing the folder, and adding a file or a subfolder;</li>
+        <li>traversing it;</li>
+        <li>reading or writing its attributes and extended attributes;</li>
+        <li>reading its permissions.</li>
+      </ul>
+      Any other right makes it not sticky: <code>FILE_DELETE_CHILD</code>, <code>DELETE</code>, <code>WRITE_DAC</code>, <code>WRITE_OWNER</code>, <code>ACCESS_SYSTEM_SECURITY</code>, <code>MAXIMUM_ALLOWED</code>, <code>GENERIC_WRITE</code> or <code>GENERIC_ALL</code>, or anything else. So do a missing access list, an allowing entry of a kind it does not read, and an access list it cannot read. Removing or renaming an entry needs <code>DELETE</code> on the entry or <code>FILE_DELETE_CHILD</code> on the folder. On GitHub's Windows runners <code>C:\</code> and <code>C:\ProgramData</code> are sticky. <code>C:\Windows\Temp</code> is not: the image gives Users full control of it.</li>
+  </ul>
+  <p>Others may still remove an entry of a sticky folder when that entry lets them, through its own mode or access list. The entry's own <code>path_owner</code> shows that.</p>
+  <p>Hard links can fool a check on a file. On Linux with <code>fs.protected_hardlinks=0</code>, another user can hard-link one of your files into a sticky folder, such as <code>/tmp</code>, under a name of their choosing. <code>path_owner</code> then reports <code>Private</code> for that name, because the file is yours. This concerns files only, never folders, which cannot be hard-linked. Do not trust a file in a folder others can add to because of its name.</p>
+  <p>The answer is a snapshot of the owner, mode and access list when the call ran. Someone may change them right after, and a process that opened a file for writing while it was writable keeps that access. It cannot see rules a network file system enforces but does not report.</p>
+  <h3 id="files-links">Reading a link</h3>
+  <p>Goose's standard library cannot say where a link points. <code>aukio::read_link(path, out)</code> appends the target of the link at <code>path</code> to <code>out</code>. It reads one link and follows nothing: the target comes back as stored, and it may be relative to the link's folder, name another link, or name nothing at all. To walk a path with links in it, check each folder on the way and resolve each link yourself, with a limit on how many you follow.</p>
+  <pre tabindex="0"><code>var target: u8[&gt;..] = [];
+let e = aukio::read_link(path, target);  // Err.Ok: target holds where it points</code></pre>
+  <ul>
+    <li>The path is read as every other call reads it (see <a href="#files-paths">how paths are read</a>): <code>link/</code> is the link itself.</li>
+    <li><code>Err.NotFound</code>: nothing is at the path.</li>
+    <li><code>Err.Invalid</code>: what is there is not a link, or the path is not a valid one.</li>
+    <li><code>Err.Unsupported</code>: a link whose target it cannot report whole. That is a target longer than <code>aukio::LINK_MAX</code> (4096) bytes, which is reported rather than cut short, or on Windows a reparse point that is neither a symbolic link nor a junction: a cloud placeholder, an app execution alias, a deduplicated file or a WSL link.</li>
+    <li>On any error, <code>out</code> is left as it was.</li>
+  </ul>
+  <p>The target is only a string:</p>
+  <ul>
+    <li><strong>Resolve, then walk.</strong> Join the target to the link's folder when it is relative, or start again from its root when it is absolute. Then check each of its components the same way, from a folder you trust, before you use it. Whoever may write to the link's folder can point the link somewhere else at any moment. So read each link again after the walk, and start over or refuse if it changed.</li>
+    <li><strong>Do not walk <code>/proc</code> targets.</strong> The magic links under <code>/proc</code> (<code>/proc/self/exe</code>, <code>/proc/&lt;pid&gt;/fd/&lt;n&gt;</code>, <code>/proc/&lt;pid&gt;/cwd</code>) read as text that is often not a path: <code>pipe:[…]</code>, <code>socket:[…]</code>, <code>anon_inode:…</code>, or a path followed by <code> (deleted)</code>. Treat what they return as a label.</li>
+  </ul>
+  <p>On Windows the target is the link's substitute name, the one the system follows, not its print name:</p>
+  <ul>
+    <li>A relative symbolic link's target comes back as stored, with <code>\</code> separators.</li>
+    <li>An absolute one, or a junction, comes back as a Win32 path: <code>\??\C:\dir</code> becomes <code>C:\dir</code>, <code>\??\UNC\server\share</code> becomes <code>\\server\share</code>, and a volume becomes <code>\\?\Volume{...}\</code>.</li>
+    <li>A substitute name in any other form, or text that is not valid UTF-16, is <code>Err.Unsupported</code>.</li>
+  </ul>
+  <h3 id="files-listing">Listing a folder a piece at a time</h3>
+  <p>Goose's <code>list_dir</code> reads a whole folder in one call, however large it is. <code>aukio::read_folder</code> makes exactly one read of at most 4 KiB of directory records from the system per call: at most about 170 names (fewer for long names, and on macOS and Windows), and about the same time whatever the size of the folder. That one read is still a system call: on a hard-mounted NFS folder or a FUSE folder whose server stops answering, nothing bounds how long it takes. That lets a program spread a large listing over a loop and stop when its time is up:</p>
+  <pre tabindex="0"><code>var opened = aukio::open_folder(path);                    // a link is Err.Invalid, nothing there Err.NotFound
+guard opened.err == aukio::Err.Ok else { return; }
+var names:  u8[&gt;..]  = [];
+var bounds: i64[&gt;..] = [];
+loop {
+    let l = aukio::read_folder(opened.folder, names, bounds); // appends `l.names` names
+    if l.err != aukio::Err.Ok || l.ended || aukio::now() &gt;= until { break; }
+}
+aukio::close_folder(opened.folder);
+// name k is names[bounds[2 * k]..bounds[2 * k + 1]]</code></pre>
+  <p>Names come in the file system's order, never sorted, never <code>.</code> or <code>..</code>, as UTF-8 (bytes as they are on Linux and macOS). Names added or removed during a listing may or may not appear. A copy of a closed <code>aukio::Folder</code> is refused, never reading a descriptor that now belongs to something else. Unlike <code>remove_tree</code>, it lists a mount point.</p>
+  <h3 id="files-claims">What an attacker can and cannot make these calls do</h3>
+  <p>The attacker here is another local user, or an untrusted process of the same user, who can create, rename and remove entries in the folder that holds the path or anywhere inside the tree, including while the call runs.</p>
+  <ul>
+    <li><strong><code>remove_tree</code></strong>
+      <ul>
+        <li>It never removes, truncates or changes anything outside the tree it walks, and never follows a link. No path below the root is resolved again. A link at any depth, the root included, is removed itself. A folder is entered only through an open that refuses a link, and anything that is not a folder, at that instant.</li>
+        <li>A folder swapped for a link after it was listed is removed as a link. One swapped after it was opened is walked through the descriptor already open.</li>
+        <li>It never enters a mount point, so a bind mount of another tree inside this one, or at its root, is left alone.</li>
+        <li>What the attacker can make it do:
+          <ul>
+            <li>remove entries they put in the tree themselves;</li>
+            <li>remove a folder of yours that they moved into the tree (that needs write access to the folder's old place, where they could already have deleted it);</li>
+            <li>leave entries behind, fail, or use up its limits.</li>
+          </ul>
+        </li>
+        <li>A hard link inside the tree to a file elsewhere is one name of that file: removing it removes that name only.</li>
+      </ul>
+    </li>
+    <li><strong><code>create_private_dir</code></strong>
+      <ul>
+        <li>It either leaves a folder of yours at the path that was empty and owner-only (mode exactly 0700 on Linux and macOS) when it returned, or fails. It never creates through a link. Right after creating the folder it checks, through a descriptor of what is at the path then, that it is a folder of yours with no entries; anything else is refused, and a mode it had to change is put back.</li>
+        <li>In a parent writable by others without the sticky bit, an attacker can rename the new folder away and put something else at the name before the check. The call then fails, which can happen spuriously in such a parent. It can succeed only for an empty folder of yours that they moved there, so a caller that later removes "its" folder never removes content that was there before. Use a parent only you can write, or a sticky one.</li>
+      </ul>
+    </li>
+    <li><strong><code>try_lock_file</code> and <code>remove_locked_file</code></strong>
+      <ul>
+        <li><code>try_lock_file</code> never opens through a final link, and never locks or creates anything but a regular file of yours. It never reads, writes or truncates the file, and an open never makes a terminal the controlling terminal.</li>
+        <li><code>remove_locked_file</code> removes the path only while it names the locked file.</li>
+        <li>An attacker who can write in the lock file's folder can hold the lock forever, so the folder looks alive. That is safe: nothing is removed.</li>
+        <li>That attacker can also replace the lock file between a holder's check and later use, so that two processes lock two different files. So keep lock files where only you can write.</li>
+      </ul>
+    </li>
+    <li><strong><code>path_kind</code></strong> reports what was there at that instant and nothing more.</li>
+    <li><strong><code>path_owner</code></strong> never follows a link at the path and never errs towards trust: a link, an access list it cannot read, a file system that makes up owners, an unmapped user namespace, an owner the namespace does not map, or a path that changed while it looked (macOS) is <code>Unknown</code>; <code>link/</code>, <code>link//</code> and <code>link/.</code> never reach what the link points to; and on Windows an allowing entry is counted even where a denying one cancels it. Someone who may write to a parent folder can replace the entry right after; that is why each folder on the way down is checked.</li>
+    <li><strong><code>read_link</code></strong> reads one link and follows nothing. The target is what was stored when it ran; the link can be replaced right after.</li>
+    <li><strong><code>open_folder</code></strong> never opens through a link at the path; an attacker who can write in the folder can add or remove names while you read, or fill it with names, which only costs reads, each bounded.</li>
+  </ul>
+  <h3 id="platform-files">Platform notes</h3>
+  <ul>
+    <li><strong>Linux</strong> (x86_64 and aarch64 only; on any other machine every call returns <code>Err.Unsupported</code> rather than guess flag values):
+      <ul>
+        <li>The walk uses <code>openat(O_DIRECTORY | O_NOFOLLOW)</code>, raw <code>getdents64</code> and <code>unlinkat</code>.</li>
+        <li>A folder is refused as a mount point when <code>statx</code> calls it the root of a mount (<code>STATX_ATTR_MOUNT_ROOT</code>), or when its mount id differs from the root's parent's (<code>stx_mnt_id</code>, Linux 5.8, or else the <code>mnt_id</code> line of <code>/proc/self/fdinfo</code>, Linux 3.15). Only without both, which means a kernel before 3.15 or no <code>/proc</code>, does it compare devices alone, and then a bind mount of the same file system is not seen.</li>
+        <li><code>create_private_dir</code> opens the new folder with <code>O_PATH | O_NOFOLLOW</code>. When the umask took bits it should not have, it sets 0700 through <code>/proc/self/fd</code>; without <code>/proc</code> it then fails and leaves the narrower folder.</li>
+        <li>The lock is <code>flock</code>, opened with <code>O_NOFOLLOW | O_NOCTTY</code>. A lock file owned by another user is refused. On NFS, Linux emulates <code>flock</code> with byte-range locks, which are only as reliable as the server.</li>
+        <li><code>path_owner</code> is one <code>fstat</code> and one <code>fstatfs</code> of an <code>O_PATH | O_NOFOLLOW</code> descriptor, which needs no permission on the entry, and for a folder a read of its default access list. That read goes through the folder opened again for reading, used only if it is the same folder (device and inode); for a folder you may not read, through the descriptor's <code>/proc/self/fd</code> entry, used only if that entry is the very same folder before and after the read, so a file system mounted over <code>/proc</code> cannot answer for it (since v0.8.1). Otherwise the folder is <code>Unknown</code>. The overflow user comes from <code>/proc/sys/kernel/overflowuid</code>. <code>sticky</code> is the <code>S_ISVTX</code> bit of the same <code>fstat</code>. For an entry of uid 0 that is not the caller's, it opens <code>/proc/self/ns/user</code> (which must be on nsfs, with inode <code>0xEFFFFFFD</code>, the initial user namespace) and <code>/proc/self/uid_map</code> (which must be on procfs and map 0 to 0) on every such call; otherwise the entry is <code>Unknown</code>. <code>read_link</code> is one <code>readlink</code> into a buffer of 4097 bytes: a target that fills it is reported as <code>Err.Unsupported</code>, though Linux keeps no target longer than 4095 bytes. <code>open_folder</code> is <code>open(O_DIRECTORY | O_NOFOLLOW)</code> and <code>read_folder</code> one <code>getdents64</code> of 4 KiB.</li>
+      </ul>
+    </li>
+    <li><strong>macOS</strong> (10.10 or later):
+      <ul>
+        <li>It does the same with <code>getattrlistbulk</code> for listings, and <code>getattrlistat</code> and <code>fgetattrlist</code> for kinds, owners, devices, file ids and mount status. A mount point or an automount trigger is never entered.</li>
+        <li>When the umask took the owner's own read or search bit, <code>create_private_dir</code> sets 0700 by path with <code>fchmodat(AT_SYMLINK_NOFOLLOW)</code> before it can open the folder. In a parent others can write, an attacker could swap the entry in that moment for one of yours, which would then get mode 0700.</li>
+        <li><code>path_owner</code> reads type, owner, mode and file id with one <code>getattrlistat(FSOPT_NOFOLLOW)</code> (macOS has no <code>O_PATH</code>, and opening the entry would need permission on it), then the volume's type and flags with <code>statfs</code>, which must be about the same volume (the file-system id <code>getattrlistat</code> gave, <code>ATTR_CMN_FSID</code>, or a volume mounted at exactly that path, as the sealed system volume's snapshot root is), then the extended access list with <code>acl_get_link_np</code> in its text form, then the file id again: a path that named something else meanwhile is <code>Unknown</code>. <code>sticky</code> is the <code>S_ISVTX</code> bit of the same mode. <code>read_link</code> is one <code>readlink</code>; macOS keeps no target longer than 1023 bytes. <code>read_folder</code> is one <code>getattrlistbulk</code> of 4 KiB.</li>
+      </ul>
+    </li>
+    <li><strong>Windows:</strong>
+      <ul>
+        <li>Every entry is opened relative to its folder's handle with <code>NtCreateFile</code> and <code>FILE_OPEN_REPARSE_POINT</code>, and what it is gets decided from that handle. A folder is entered only when it is not a reparse point; mount points are reparse points.</li>
+        <li>Deletion goes through the handle with POSIX semantics, read-only files included. Older file systems fall back to the classic delete, which refuses read-only files.</li>
+        <li>Paths are made absolute with <code>\\?\</code> in front, so long paths, reserved names such as <code>NUL</code>, and trailing dots and spaces work.</li>
+        <li><code>create_private_dir</code> gives the folder a protected access list granting full control to your account only, inherited by everything inside. Administrators can still take it by privilege, and a file system without access lists (FAT, exFAT) protects nothing.</li>
+        <li>The lock is <code>LockFileEx</code> on one byte far past the end of the file. Its identity check uses the volume serial number and the 128-bit file id (Windows 8 or later). A lock file that another process is deleting cannot be opened until that process closes it, so <code>try_lock_file</code> opens it again a few times and then reports <code>Again</code>. Its owner is not checked, because an elevated administrator's files belong to the Administrators group. Windows releases the lock soon after the holder ends, not always at once.</li>
+        <li><code>path_owner</code> opens the entry with <code>READ_CONTROL</code> only and <code>FILE_FLAG_OPEN_REPARSE_POINT</code> and reads its owner and access list with <code>GetSecurityInfo</code> on that handle. Entries that only pass on to new children count. An allowing entry of a kind it does not read (a compound entry, or any kind after the known ones) makes the answer <code>Unknown</code>. A volume that keeps no access lists (<code>GetVolumeInformationByHandleW</code> without <code>FILE_PERSISTENT_ACLS</code>: FAT, exFAT) is <code>Unknown</code>. A trailing backslash is a separator like <code>/</code>, and a root keeps its trailing backslash, so it is opened as the root folder, never as the volume device or the bare share (before v0.9.0, <code>path_owner("C:\\")</code> failed). The roots are <code>C:\</code>, <code>\\?\C:\</code>, <code>\\.\C:\</code>, <code>\\?\Volume{…}\</code>, <code>\\?\GLOBALROOT\Device\<var>name</var>\</code> (a shadow copy, or a volume by its device name), <code>\\server\share\</code> and <code>\\?\UNC\server\share\</code>, given with or without the backslash, and any path that resolves to one of them, such as <code>C:</code> while that drive's current folder is its root. Other device-namespace paths are opened as they are, as the device: <code>path_owner</code> answers for the device or fails, never for a folder (on a Windows runner, <code>\\.\PhysicalDrive0</code> gives <code>Err.Os</code> with code 1, <code>ERROR_INVALID_FUNCTION</code>). <code>read_link</code> opens the entry with <code>FILE_READ_ATTRIBUTES</code> only, without following it, and reads its data with <code>FSCTL_GET_REPARSE_POINT</code>. <code>read_folder</code> is one <code>GetFileInformationByHandleEx</code> of 4 KiB.</li>
+      </ul>
+    </li>
+    <li><strong>Children</strong> started with <code>aukio::spawn_process</code> never hold a lock: the descriptor is close-on-exec, and the Windows handle is not inherited. A child forked without exec by other code would share the lock while it lives.</li>
+    <li><strong>Threads:</strong> the calls are for one thread at a time, like the rest of the runtime.</li>
+    <li><strong>Network file systems:</strong> use the lock for liveness on local file systems only.</li>
+  </ul>
+</section>
+<section>
+  <h2 id="own-loop">Driving Aukio from your own loop</h2>
+  <h3 id="three-hosts">Three ways to drive it</h3>
+  <p><code>aukio::run(tasks)</code> gives Aukio the thread until no task is left: a server. <code>aukio::wait_until(tasks, deadline_ns)</code> is for an application that keeps its own loop, such as a game or a terminal UI: it runs the tasks that are ready, fires due timers and waits in the operating system until an absolute deadline, and returns an <code>aukio::Woke</code> that says how many tasks are alive and why it returned. <code>aukio::poll(tasks, max_turns)</code> is for a host that owns the wait, such as an engine's per-frame callback: it runs what is ready and polls the operating system, never blocks and stops after <code>max_turns</code> turns (128 by default).</p>
+  <h3 id="deadlines">Pace with absolute deadlines</h3>
+  <p>The deadline is a reading of <code>aukio::now()</code>, not a budget. Keep the next tick's deadline in a variable and add the period to it: <code>next += period</code>, with the period exactly 1/60 s rounded to the nanosecond (16 666 667). A frame that ran late then does not push every later frame back, and the loop does not drift the way "whatever is left of 16.6 ms" does. A deadline already in the past still runs what is ready. Nothing in Goose preempts a coroutine, so <code>wait_until</code> returns no later than the deadline plus the longest single resume: tasks that run for a long time should yield often, with <code>aukio::yield_now</code>.</p>
+  <h3 id="early-wake">Waking early on input</h3>
+  <p><code>wait_until</code> returns early, with <code>host</code> true, when a watched descriptor, the console, a resize or a signal reports something, and when a task calls <code>aukio::wake_host()</code>. Ready tasks run first, so an input task has read its data, and may have called <code>wake_host</code>, before the call returns. A turn-timed game steps on the key press that way instead of waiting for the next tick.</p>
+  {{file:gameloop-tasks.goose}}
+  {{file:gameloop-main.goose}}
+  {{output:gameloop:mise exec -- goose run examples/gameloop/main.goose}}
+  <h3 id="scripts-not-tasks">Gameplay scripts are not tasks</h3>
+  <p>Aukio waits; the game ticks. A gameplay script (an enemy's patrol, a cutscene, "wait 30 ticks") should get exactly one update per simulation tick, so the game resumes it itself, once per tick, inside its own update. The script is an ordinary Goose coroutine with the game's own protocol, <code>yield Act resume Sense</code>, as in Goose's <code>samples/34_coro_patrol.goose</code>; its frame lives in the game's state, not in Aukio's task table. The example above does that with <code>patrol</code>.</p>
+  <p>This is deliberate. A coroutine whose yield type is the game's cannot call <code>aukio::sleep</code> or any other Aukio wait: the compiler rejects it, so wall-clock time and I/O timing cannot leak into the simulation, and a replay of the same input repeats it exactly. The game's frames are plain values, so a checkpoint is a copy, and a server can verify many replays at once because no global task table is involved. Input from the real-time side (a key, a network message, a background result) reaches the script through what the game samples at the tick boundary. Do not use <code>aukio::sleep</code> for gameplay timing; count ticks. Aukio tasks are for what really waits: input, files, sockets, presentation timers such as a cursor blink, and background work.</p>
+  <h3 id="catch-up">Fixed steps and catch-up</h3>
+  <p>Aukio has no fixed-step helper. A game that wants one keeps its own accumulator, with a cap on the steps per wake and a clamp on a long pause, and calls <code>wait_until</code> for the next tick's deadline. Background tasks get the idle time before that deadline; Aukio has no time-budgeted background call.</p>
+</section>
+<section>
+  <h2 id="terminals">Terminals, signals and the real clock</h2>
+  <h3 id="real-backend">The real backend</h3>
+  <p>Unless you call <code>aukio_testing::use_sim</code>, a program runs on the operating system: <code>aukio::run</code> sleeps in <code>epoll_wait</code> on Linux, <code>kevent</code> on macOS or <code>WaitForMultipleObjects</code> on Windows until the next timer or the next report, and the timer wheel fires on the exact deadline. <code>aukio::wait_until</code> and <code>aukio::poll</code>, described above, use the same wait. <code>aukio_testing::use_os()</code> switches back after a simulation. A 60 Hz loop stays within 1 ms at the 99th percentile of the frame interval on Linux and Windows in CI, which is the gate <code>mise run test:timing</code> checks; macOS is measured and reported but not gated, and the timing on a real Mac is not yet verified.</p>
+  <h3 id="input">Waiting for input</h3>
+  <p>On Linux and macOS, <code>aukio::watch_fd(0)</code> returns an <code>aukio::Source</code> for standard input, and <code>aukio::readable(src)</code> waits until it can be read without blocking, so you then call <code>read</code> yourself; <code>aukio::unwatch</code> releases it. The wait is level-triggered: if you leave data unread it returns again at once. A task cancelled while it waits is removed cleanly. On Windows, a console is not a file descriptor: use <code>aukio::watch_console()</code>, wait with the same <code>aukio::readable</code>, and drain the console's input records after each report.</p>
+  <h3 id="resize-signals">Resizes and signals</h3>
+  <p><code>aukio::resized()</code> returns when the terminal's window size changed. It is the window-size signal on Linux and macOS and a size check on Windows. <code>aukio::signal(signo)</code> waits for a signal on Linux and macOS, such as 2 for Ctrl+C, with several tasks free to wait on different signals. While a task waits, the signal is blocked, so it is held for the runtime instead of ending the program, and a signal that arrives between two waits is not lost. The runtime remembers the signal mask the process started with and restores a signal it blocked, so a signal the program had blocked before starting stays blocked. <code>aukio::original_signal_mask()</code> returns that mask as 128 bytes. Signals are not supported on Windows.</p>
+  <h3 id="with-loon">With Loon</h3>
+  <p>A terminal UI built with <a href="https://nicodes.github.io/loon/">Loon</a> and Aukio has two libraries that both want the signal mask. Tell Loon the runtime owns it: call <code>loon_terminal::external_signals(aukio::original_signal_mask().bytes[..])</code> before the first session. Loon then never blocks or consumes a signal, children it starts (<code>run_process</code>) get the original mask rather than the one Aukio holds while a task waits, and the application reports an interruption it received with <code>loon_terminal::interrupt_request</code>. Read keys with a zero timeout after <code>aukio::readable</code> reports the terminal readable, and call Loon's size refresh after <code>aukio::resized</code>. This needs Loon v0.3.0 or later. The repository's <code>tests/loon/main.goose</code> is a working program of this shape, and <code>tests/terminal/unix.goose</code> is the Aukio side alone: input, a resize, Ctrl+C and a timer waiting in one task table.</p>
+</section>
+<section>
+  <h2 id="simulation">The simulation backend</h2>
+  <h3 id="use-sim">Choosing it and seeding it</h3>
+  <p><code>aukio_testing::use_sim(seed)</code> selects a backend with a virtual clock that moves only when every task is idle, a seeded random generator and in-memory streams made by <code>aukio_testing::pipe</code>. <code>aukio_testing::faults</code> makes reads and writes fail spuriously, return short or reset, in parts per thousand. The same seed gives the same run, byte for byte, so a failing test is a seed. <code>aukio_testing::held</code> counts the timers, wait entries and streams the runtime still holds; it is zero when a program has cleaned up.</p>
+  {{file:simulation-tasks.goose}}
+  {{file:simulation-main.goose}}
+  {{output:simulation:mise exec -- goose run examples/simulation/main.goose}}
+  <h3 id="sim-sockets">Sockets in tests</h3>
+  <p>With the simulation backend, <code>aukio::tcp_listen</code>, <code>aukio::accept</code>, <code>aukio::tcp_socket</code> and <code>aukio::connect</code> work between the tasks of one program, with the same API and the same failure paths as real sockets, so code written against sockets is tested without them. A listener is reachable on every address by its port, and port 0 picks a free one. The extra rates in <code>aukio_testing::Faults</code> reach what pipes cannot: <code>no_files</code> makes <code>aukio::accept</code> return <code>aukio::Err.TooManyFiles</code> (so your back-off runs), <code>aborted</code> drops a connection before accept, <code>refused</code> and <code>timed_out</code> fail a connect, and <code>connect_delay_ms</code> makes every connect take virtual time, which a connect deadline then cuts off. <code>aukio_testing::stream_capacity</code> sizes each direction's buffer so writers wait for readers. <code>aukio::shutdown</code> closes the connections the simulation made, and <code>aukio_testing::held</code> then reads zero.</p>
+  <p>Code outside any task can play one end of a stream: <code>aukio_testing::write(stream, data)</code> and <code>aukio_testing::read(stream, out)</code> move what the stream accepts or holds without waiting and report <code>Err.Again</code> when nothing can move. A test of a server makes a pipe with <code>aukio_testing::pipe</code>, gives one end to the server's task, writes a request into the other, runs <code>aukio::poll</code>, and reads the reply, with no task of its own for the client.</p>
+</section>
+<section>
+  <h2 id="layout">Project layout</h2>
+  <h3 id="platform-file">The platform file</h3>
+  <p>Import <code>platform.aukio</code> in your main file before your tasks. It is generated by <code>tools/gen_platform.goose</code> and selects exactly one of <code>aukio.sys.linux</code>, <code>aukio.sys.macos</code> and <code>aukio.sys.windows</code>, so your code never branches on the operating system. See <a href="@ROOT@commands/#platform">the platform generator</a>.</p>
+  <h3 id="import-order">Import order does not matter</h3>
+  <p>Coroutines can call each other whatever the order of the files and imports: neither the package nor an application needs to arrange them. The repository's test runs a three-package program, an application on a library on Aukio, with its imports in all 24 orders.</p>
+</section>
+<section>
+  <h2 id="writing">Writing coroutines</h2>
+  <h3 id="rules">Rules of the road</h3>
+  <ul>
+    <li>Every task coroutine is declared <code>yield aukio::Waits resume aukio::Event</code>.</li>
+    <li>Every task coroutine needs a reachable <code>yield</code>, even one that may finish at once. Aukio's own operations that never wait carry <code>if false { let ev = yield aukio::Waits {}; }</code> for this reason.</li>
+    <li>A coroutine returns one value; use a struct when there is more to say.</li>
+    <li>Keep buffers and shared state outside the frame, in a global, a pool or your root struct: a coroutine's own locals cannot be passed by reference to a coroutine it calls.</li>
+    <li>Do not hold a growable local, or a pending <code>defer</code>, across a call that waits.</li>
+    <li>A combinator's children may slice only one global array (Goose rejects frames that mix two globals).</li>
+    <li>Take a channel or other shared structure by reference (<code>ch: aukio::Channel&lt;T&gt;&amp;</code>) in a coroutine.</li>
+  </ul>
+  <h3 id="examples">The examples</h3>
+  <p>Each example is two files in <code>examples/NAME/</code> and a download here: <a href="@ROOT@assets/hello-tasks.goose" download>hello</a>, <a href="@ROOT@assets/echo-tasks.goose" download>echo</a>, <a href="@ROOT@assets/client-tasks.goose" download>client</a>, <a href="@ROOT@assets/gameloop-tasks.goose" download>game loop</a>, <a href="@ROOT@assets/timeouts-tasks.goose" download>timeouts</a> and <a href="@ROOT@assets/channels-tasks.goose" download>channels</a>, <a href="@ROOT@assets/simulation-tasks.goose" download>simulation</a> and <a href="@ROOT@assets/supervisor-tasks.goose" download>supervisor</a> (the task files; each has a matching <code>-main.goose</code>, and the supervisor's child is <a href="@ROOT@assets/supervisor-engine.goose" download>supervisor-engine.goose</a>).</p>
+</section>

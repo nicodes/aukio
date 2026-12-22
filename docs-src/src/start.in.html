@@ -1,0 +1,37 @@
+{{style}}
+<section id="setup">
+  <h2 id="requirements">Requirements</h2>
+  <p>Coroutines exist only on Goose <code>main</code>, not in a Goose release, so Aukio builds the Goose commit named in <code>goose.pin</code> from source. You need <a href="https://mise.jdx.dev/">Mise</a>, Git and Python 3, a system C compiler for native builds (clang or gcc on Linux and macOS, Visual Studio with the C++ tools on Windows) and, on Linux, the SDL development packages listed under <a href="@ROOT@commands/#goose">the Goose compiler</a>.</p>
+</section>
+<section>
+  <h2 id="clone">Clone and set up</h2>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>git clone https://github.com/nicodes/aukio.git &amp;&amp; cd aukio</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>mise run setup</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <p>Setup installs CMake, Ninja and Python from the lockfile, builds the pinned compiler into <code>.artifacts/goose-build</code> (a few minutes the first time), checks <code>goose --version</code> against the pin, and writes the git-ignored <code>platform/aukio.goose</code> next to each example.</p>
+</section>
+<section>
+  <h2 id="hello">Run the hello example</h2>
+  <p>The example is two files: your coroutines and a task table, and a main file. <a href="@ROOT@assets/hello-tasks.goose" download>hello-tasks.goose</a> is <code>examples/hello/tasks.goose</code>:</p>
+  {{file:hello-tasks.goose}}
+  <p>The coroutine <code>greet</code> yields <code>aukio::Waits</code> and resumes with <code>aukio::Event</code>, like every task. <code>aukio::sleep(100)</code> waits 100 milliseconds of runtime clock: a plain call, with no <code>await</code>. The root struct <code>Tasks</code> holds one array per coroutine, and the typed global <code>tasks</code> is the table. <a href="@ROOT@assets/hello-main.goose" download>hello-main.goose</a> is <code>examples/hello/main.goose</code>:</p>
+  {{file:hello-main.goose}}
+  <p><code>import platform.aukio;</code> pulls in the generated backend, and the examples import Aukio by relative path because they live inside the repository.</p>
+  {{output:hello:mise exec -- goose run examples/hello/main.goose}}
+  <p>The program runs on the real clock and waits about 300 milliseconds, sleeping in the operating system between timers. For tests, <code>aukio_testing::use_sim(seed)</code> swaps in a virtual clock that jumps to each deadline. Add <code>--debug</code> for overflow and tag checks, or <code>goose build</code> for a native executable.</p>
+</section>
+<section>
+  <h2 id="check">Check your checkout</h2>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>mise run build</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>mise run test</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <p>All tasks are on the <a href="@ROOT@commands/">Commands page</a>.</p>
+</section>
+<section>
+  <h2 id="project">Use Aukio in your own program</h2>
+  <p>Import Aukio by tag, compile with the Goose commit in <code>goose.pin</code> (each release's <a href="https://github.com/nicodes/aukio/releases">notes</a> name it), and generate the platform file for your program.</p>
+  <div class="listing"><div class="listing-bar"><strong><span class="file-icon" aria-hidden="true"></span>main.goose</strong><button type="button" class="copy" data-copy aria-label="Copy imports" hidden></button></div><pre tabindex="0"><code>import aukio from "github.com/nicodes/aukio@v0.9.1";
+import platform.aukio;   // generated: see below
+import tasks;            // your coroutines and task table</code></pre></div>
+  <p>From a checkout of that tag, generate <code>platform/aukio.goose</code> in your program's directory, naming your operating system (<code>linux</code>, <code>macos</code> or <code>windows</code>). Add <code>/platform/</code> to your <code>.gitignore</code> and run the generator from your setup task.</p>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>goose run tools/gen_platform.goose -- /path/to/your/program linux</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <p>Programs that only declare coroutines and test headlessly, without importing <code>platform.aukio</code>, need no platform file. If the file is missing, Goose stops with <a href="@ROOT@commands/#missing-platform">cannot find the module platform.aukio</a>.</p>
+</section>
