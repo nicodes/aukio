@@ -1,0 +1,35 @@
+{{style}}
+<section class="hero wrap">
+  <div class="hero-copy">
+    <h1>Async tasks for <em>Goose.</em></h1>
+    <p class="lede">Aukio runs Goose coroutines as tasks. A task waits with an ordinary call such as <code>aukio::sleep(100)</code>, its frame lives in a typed table your program declares, and <code>aukio::run</code> drives it.</p>
+    <div class="actions">
+      <a class="button primary" href="@ROOT@start/">Get started</a>
+      <a class="button secondary" href="@ROOT@guide/">Read the guides</a>
+    </div>
+  </div>
+  <div>
+    {{output:hello:mise exec -- goose run examples/hello/main.goose}}
+  </div>
+</section>
+<div class="wrap home-body">
+  <section>
+    <h2 id="today">What it does today</h2>
+    <p>Aukio is early. It waits on the real operating system on Linux, macOS and Windows: exact timers, terminal input readiness, window resizes, signals and child processes. Beside that it has a scheduler and task table, cancellation with a grace period, channels and sync primitives, and a deterministic backend with in-memory streams and fault injection. Child processes with piped stdio, and file-system calls that never follow a link, work on all three. TCP works on Linux and macOS (listen, accept, connect, read, write and shutdown, on epoll and kqueue); Windows reports it unsupported for now. The API will change.</p>
+    <dl>
+      <dt>Tasks</dt><dd><code>aukio::spawn</code> starts a coroutine in your task table, <code>aukio::run</code> drives them to the end, <code>aukio::wait_until</code> paces a game or UI loop to an absolute deadline and returns early on input, <code>aukio::poll</code> never blocks, <code>aukio::cancel</code> stops one with a grace period, and <code>aukio::take_result</code> reads a result.</dd>
+      <dt>Waiting</dt><dd><code>aukio::sleep</code>, <code>aukio::tick</code>, <code>aukio::timeout</code>, <code>aukio::select2</code> and <code>aukio::join2</code> wait, cap a wait, pick the first or wait for all.</dd>
+      <dt>Channels</dt><dd>Bounded <code>aukio::Channel</code>, <code>aukio::Oneshot</code> and <code>aukio::Notify</code> between tasks.</dd>
+      <dt>TCP</dt><dd><code>aukio::tcp_listen</code> and <code>aukio::accept</code> serve, <code>aukio::tcp_socket</code> and <code>aukio::connect</code> connect, and <code>aukio::read</code> and <code>aukio::write_all</code> move bytes into buffers you own, on Linux and macOS. An idle connection costs 127 bytes of runtime memory beside your own buffer.</dd>
+      <dt>Child processes</dt><dd><code>aukio::spawn_process</code> starts a program with piped stdio and extra pipes on chosen descriptors, <code>aukio::read_line</code>, <code>aukio::read_until</code> and <code>aukio::write_pipe_all</code> talk to it, and <code>aukio::stop_child</code> ends it and everything it started, the same way on Linux, macOS and Windows.</dd>
+      <dt>Files and folders</dt><dd><code>aukio::path_kind</code>, <code>aukio::create_private_dir</code> and <code>aukio::remove_tree</code> never follow a link: the removal works relative to open folders, never enters a mount point and is bounded by entry and depth limits. <code>aukio::try_lock_file</code> and <code>aukio::remove_locked_file</code> give a lock file that the system releases when its holder dies, so a sweeper can tell a live folder from a stale one.</dd>
+      <dt>Terminals</dt><dd><code>aukio::watch_fd</code> with <code>aukio::readable</code>, <code>aukio::watch_console</code> on Windows, <code>aukio::resized</code> and <code>aukio::signal</code> let a task wait for input, a resize or Ctrl+C beside a timer, so a TUI or game loop is one task table.</dd>
+      <dt>Deterministic tests</dt><dd><code>aukio_testing::use_sim</code> picks a seeded backend with a virtual clock, in-memory streams, simulated sockets and fault injection, so the same seed repeats a run exactly.</dd>
+      <dt>One program on every system</dt><dd>A generated <code>platform/aukio.goose</code> picks the Linux, macOS or Windows backend, so your code has no operating-system branches.</dd>
+    </dl>
+  </section>
+  <section>
+    <h2 id="pure-goose">Only Goose</h2>
+    <p>Aukio is written in Goose, with no C source. Operating-system calls are Goose <code>extern</code> bindings, and the repository's checks fail if a C or C++ file appears.</p>
+  </section>
+</div>

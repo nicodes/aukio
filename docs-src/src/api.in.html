@@ -1,0 +1,8 @@
+{{style}}
+<section>
+  <h2 id="overview">Overview</h2>
+  <p>Every public declaration of the package, generated from the Goose source in the repository and checked on each build: a declaration without a description fails the build. Types, ordinary functions and the coroutines a task waits on all live in the <code>aukio</code> namespace, such as <code>aukio::sleep</code>. The old top-level <code>aukio_*</code> coroutine names remain for one release as deprecated wrappers, listed after the coroutines. The simulation helpers live in <code>aukio_testing</code> because Goose has no nested namespaces. The operating-system backends, <code>aukio_sys</code>, are imported only through <code>platform/aukio.goose</code>.</p>
+  <p>Every task coroutine yields <code>aukio::Waits</code> and resumes with <code>aukio::Event</code>. Each source link opens the declaration on <code>main</code>.</p>
+  {{api-index}}
+</section>
+{{api}}

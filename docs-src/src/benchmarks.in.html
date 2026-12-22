@@ -1,0 +1,45 @@
+{{style}}
+<section>
+  <h2 id="method">Methodology</h2>
+  <p>Every number on this page comes from <code>mise run bench</code>, which writes <code>benchmarks/results/&lt;date&gt;-v&lt;version&gt;.json</code> in the repository (machine, operating system, kernel, compilers, reference versions, commit, pinning, raw runs, medians and spread). This page is generated from the newest of those files.</p>
+  {{bench-meta}}
+  <p>Rules of the comparison: both sides compile for the generic x86-64 target (Goose's generated C with <code>-march=x86-64</code>, Rust at its default target; the build flags are in the table above, and the C compiler is Zig's, which spells the flag <code>-mcpu=x86_64</code>). Processes are pinned with <code>taskset</code>; the programs run interleaved inside every round; each cell is the median of at least five runs (three for the one-million-timer rows) and the parentheses give the minimum and maximum. The reference is Tokio's current-thread runtime, with programs of the same shape in <code>benchmarks/reference</code> (Rust, locked by <code>Cargo.lock</code>, development only). The machine is a laptop-class CPU under WSL2, where a system call costs about four microseconds and a clock read about 180 cycles, so system-call-heavy rows favour the side that makes fewer calls.</p>
+  <p>Each benchmark: <em>resume</em> prints what one coroutine resume costs against frame size and combinator nesting (no reference); <em>micro</em> runs spawn and join, a channel, a notify ping-pong, timers and the memory of an idle task on both runtimes; <em>echo</em> runs an echo server against Tokio's under an open-loop load generator, whose latencies count from each request's intended send time; <em>fs</em> times <code>aukio::remove_tree</code> on trees of empty files and folders made in a temporary folder before each run, in one call and at a small budget per call, with the peak memory of the process (no reference).</p>
+  <p>The v0.7.0 record was measured at commit 5972421, the v0.7.0 tag, on the same machine and with the same method as v0.6.0. Nothing in the measured runtime paths changed since v0.6.0: v0.7.0 adds file-system calls and a start-up check of the machine, so the resume, micro and echo rows measure the same code and differ from v0.6.0's only by run-to-run noise. The fs rows are new in v0.7.0.</p>
+  <h2 id="rerun">How to rerun</h2>
+  <p>On Linux, with Cargo and a C compiler, from a checkout: <code>mise run bench</code> runs all four and writes the results file; <code>mise run bench -- micro</code> (or <code>resume</code>, <code>echo</code>, <code>fs</code>) runs one. It is never part of <code>mise run test</code>. Set <code>AUKIO_BENCH_CORES</code>, <code>AUKIO_BENCH_SERVER_CORE</code> and <code>AUKIO_BENCH_LOAD_CORES</code> to choose the cores. Never run it on a shared runner, and compare rows rather than absolute values across machines.</p>
+</section>
+<section>
+  <h2 id="micro">Runtime microbenchmarks</h2>
+  <p>Median (minimum-maximum) in nanoseconds per operation, per timer or in bytes, except the spread-timer row, which is the CPU time of the whole run in milliseconds.</p>
+  {{bench-table}}
+</section>
+<section>
+  <h2 id="echo">Echo server</h2>
+  <p>Round-trip latency of 64-byte messages over many connections at a ladder of request rates, the median of the runs. The load generator is the same program for both servers.</p>
+  {{bench-echo}}
+</section>
+<section>
+  <h2 id="fs">Removing a tree</h2>
+  <p>Wall time of <code>aukio::remove_tree</code> in milliseconds, median (minimum-maximum) of five runs, on the WSL2 Linux file system, and the peak resident memory of the whole process. The budgeted row calls it again with a limit of 300 entries until the tree is gone, the way a program keeps its loop responsive; its last column gives the number of calls and the longest one.</p>
+  {{bench-fs}}
+</section>
+<section>
+  <h2 id="verdict">Where Aukio is ahead, level or behind</h2>
+  <p>Read after reading the reference sources (Tokio 1.54.1's timer wheel and driver, mio's epoll selector) rather than only the numbers.</p>
+  <div class="table-scroll"><table>
+    <thead><tr><th>Metric</th><th>Verdict</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td>Spawn and join, batches and one at a time</td><td>Ahead, 3 to 6 times</td><td>A task is a slot in a typed table that the program declares, so a spawn writes a frame into an array. Tokio allocates a task (header, scheduler state, waker vtable, join state) on the heap for every spawn and frees it on completion. The price is paid elsewhere: Aukio needs the task kinds listed up front.</td></tr>
+      <tr><td>Channel send and receive, notify ping-pong</td><td>Ahead, 5 to 8 times</td><td>A single-threaded channel is a ring and a wake is a table lookup. Tokio's channels and wakers are built for several threads (atomics, a mutex-protected waker list), and the reference pays for that although the runtime runs on one.</td></tr>
+      <tr><td>Arming and firing timers armed on one millisecond</td><td>Ahead, about 4 times</td><td>Both use a hierarchical wheel of six levels of 64 slots. Aukio keeps the earliest deadline per slot and fires a crowded slot in one pass; Tokio's entries are heap objects linked through a lock.</td></tr>
+      <tr><td>CPU time of 100,000 timers spread over five seconds</td><td>Behind, about 3 times at the default</td><td>Tokio rounds every deadline up to a whole millisecond and the driver sleeps in <code>epoll_wait</code> with a millisecond timeout, so timers that fall in the same millisecond wake the process once. Aukio's default wakes at the exact nanosecond, one system call per distinct deadline, and a system call costs four microseconds here. <code>aukio::set_timer_slack</code> gives Aukio the same coalescing: with a slack of one millisecond the same run measured 149 to 194 ms during the pass-2 work, below Tokio's. It is opt-in because it delays timers by up to the slack, which a 60 Hz game loop does not want.</td></tr>
+      <tr><td>Echo latency and CPU per request</td><td>Level</td><td>The echo path is one <code>recvfrom</code> and one <code>sendto</code> in both, dominated by the kernel. Medians are within a few microseconds at most rates and CPU per request is within two percent. Which side has the lower p99 changes from run to run: in the v0.7.0 run Aukio's is lower at most rates and higher at 125,000 requests per second (883 against 862 microseconds), where in the v0.6.0 run Tokio's was lower at most rates, so there is no consistent winner.</td></tr>
+      <tr><td>One connection round trip</td><td>Level</td><td>Both make one system call per wait (<code>epoll_pwait2</code> against mio's <code>epoll_wait</code>). The v0.7.0 run measured 116 against 126 microseconds, Aukio about 8 percent ahead; earlier passes ranged from Aukio about 14 percent behind to about 9 percent ahead, which is the run-to-run spread of this row on this machine.</td></tr>
+      <tr><td>Memory per idle task</td><td>Ahead, about 2.5 times</td><td>156 bytes against Tokio's roughly 390: a frame in a table against a heap allocation with its header.</td></tr>
+      <tr><td>Memory per idle connection</td><td>Ahead, 10 to 27 percent</td><td>Both are dominated by the kernel's socket buffers and the 4096-byte read buffer each connection holds; Aukio's table slot is smaller than Tokio's per-connection task and I/O registration.</td></tr>
+    </tbody>
+  </table></div>
+  <p>Removing a tree has no reference: Tokio has no counterpart that refuses links and bounds its work per call, and <code>std::fs::remove_dir_all</code> is a different contract.</p>
+  <p>Not measured: the accept rate (the Linux kernel on WSL2 dominates it), multi-threaded Tokio (Aukio is single-threaded by design until v0.5), and macOS and Windows.</p>
+</section>

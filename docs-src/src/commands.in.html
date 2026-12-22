@@ -1,0 +1,61 @@
+{{style}}
+<section>
+  <h2 id="tasks">Mise tasks</h2>
+  <p>Run every command from a checkout, through Mise so that it uses the locked tools and the pinned Goose compiler.</p>
+  <div class="table-scroll"><table>
+    <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><code>mise run help</code></td><td>Lists the tasks. Works offline.</td></tr>
+      <tr><td><code>mise run setup</code></td><td>Installs the locked CMake, Ninja and Python, builds the pinned Goose compiler into <code>.artifacts/goose-build</code> and writes <code>platform/aukio.goose</code> for each program that imports it.</td></tr>
+      <tr><td><code>mise run build</code></td><td>Builds every example as a native executable in release and debug, checks what each prints and reports the largest task frames against their budget.</td></tr>
+      <tr><td><code>mise run test</code></td><td>Runs the test groups below.</td></tr>
+      <tr><td><code>mise run test:lint</code></td><td>Goose formatting, a type check of every example and test program, a size budget for every task frame, at most 128 bytes of runtime memory per idle connection, and a tree with no source other than Goose.</td></tr>
+      <tr><td><code>mise run test:unit</code></td><td>Runs the examples, the unit programs (the simulation backend's scripted children among them), the three-package layout test in all 24 import orders and the platform test on both Goose backends: in process with <code>goose run</code> and as native executables.</td></tr>
+      <tr><td><code>mise run test:sim</code></td><td>Runs the seeded wake-protocol fuzzer, 2000 seeds of random tasks cancelled and killed at random, with the runtime's invariants checked after every poll and no timer, wait entry or slot left at the end, on both Goose backends.</td></tr>
+      <tr><td><code>mise run test:fleet</code></td><td>Clones Loon v0.4.0, Emden v0.3.0 and Gabble v0.4.2 at their pinned commits and builds and tests each, Gabble with its audio packages, and runs <code>tests/loon/main.goose</code>, a program that uses Aukio and Loon together (Ctrl+C reaches Aukio, Loon is told, and a child Loon starts gets the original signal mask; Linux and macOS), using this checkout's pinned Goose, so a compiler bump that breaks a sibling library is caught. Needs the network and a C compiler, and is not part of <code>mise run test</code>; CI runs it as its own job beside the full matrix.</td></tr>
+      <tr><td><code>mise run test:timing</code></td><td>Builds a 60 Hz loop, once as a ticking task under <code>aukio::run</code> and once as a game loop paced by <code>aukio::wait_until</code> to absolute deadlines, runs it on the real clock and requires the 99th percentile of the deviation from 16.667 ms to stay within 1 ms (best of a few attempts). CI runs it on Linux and Windows as a gate and on macOS as a report. Needs a C compiler.</td></tr>
+      <tr><td><code>mise run bench</code></td><td>Runs everything in <code>benchmarks/</code>: the resume-cost table, the runtime microbenchmarks against Tokio's current-thread runtime and the echo server against a Tokio one with an open-loop load generator. Processes are pinned with <code>taskset</code> (<code>AUKIO_BENCH_CORES</code>, default 0-4), runs are interleaved, and the raw runs, medians and spread go to <code>benchmarks/results/&lt;date&gt;-v&lt;version&gt;.json</code>. <code>mise run bench -- micro</code> runs one of <code>resume</code>, <code>micro</code> and <code>echo</code>. A measurement, not a test; never part of <code>mise run test</code>. Linux only, needs Cargo and a quiet machine.</td></tr>
+      <tr><td><code>mise run test:integration</code></td><td>Imports Aukio from a separate package with its own generated platform file, drives a terminal program through a pseudo-terminal on Linux and macOS and through ConPTY on Windows (typed input, resizes, signals and a timer in one task table), and runs the real-socket test on Linux and macOS: an echo server with concurrent clients over loopback, large transfers through a full buffer, refused connects, resets, descriptor exhaustion, cancellation, shutdown and IPv6. Windows checks that the socket calls report <code>aukio::Err.Unsupported</code>. On every system it also runs the child-process test: real Python children driven through pipes (round trips, large transfers both ways, exit codes and signals, grandchildren, many children at once, extra pipes on descriptors 3 and 4 with a multi-megabyte message, and shutdown).</td></tr>
+      <tr><td><code>mise run test:security</code></td><td>Checks that spawning an unknown task kind, taking an unfinished result, a stale handle or stream, a deadlock, a second reader of one stream and an over-wide select all abort, and that the platform generator rejects anything but <code>linux</code>, <code>macos</code> and <code>windows</code>.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+<section>
+  <h2 id="goose">The Goose compiler</h2>
+  <p>Coroutines are on Goose <code>main</code> only. <code>goose.pin</code> names the commit, and <code>tools/setup_goose.py</code> clones <code>aardappel/goose</code> read-only, builds that exact commit with CMake and Ninja and every bundled package compiled in, then checks that <code>goose --version</code> names the pin. Nothing is patched. On Linux install the SDL development packages first.</p>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>sudo apt-get install -y pkg-config libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdrm-dev libgbm-dev libudev-dev libdbus-1-dev libasound2-dev libpulse-dev libpipewire-0.3-dev</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <p>The commands you will use most, run through Mise:</p>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>mise exec -- goose run examples/hello/main.goose</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>mise exec -- goose run --debug examples/hello/main.goose</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>mise exec -- goose build examples/hello/main.goose -o hello</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>mise exec -- goose format --check .</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <p><code>--debug</code> turns on overflow, range and tag checks. <code>goose run</code> compiles in process and needs no C compiler; <code>goose build</code> needs one.</p>
+</section>
+<section>
+  <h2 id="platform">The platform generator</h2>
+  <p>Goose has no compile-time platform constant, so each program that uses Aukio imports a generated file that picks the operating-system backend. The generator takes the program's directory and the operating system, and writes only <code>platform/aukio.goose</code> there.</p>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>mise exec -- goose run tools/gen_platform.goose -- examples/hello linux</code><button type="button" class="copy" data-copy aria-label="Copy command" hidden></button></figcaption></figure>
+  <p>The operating system is <code>linux</code>, <code>macos</code> or <code>windows</code>; the generator rejects anything else. A Goose program cannot learn its own operating system without binding a platform library, so the caller names it. In a Mise task use <code>{{os()}}</code>. On Windows alone the generator can tell by itself, from the <code>OS=Windows_NT</code> environment variable, when you leave the argument out. The generated file contains one line, <code>import aukio.sys.linux;</code> (or <code>macos</code> or <code>windows</code>). Generated <code>platform/</code> directories are git-ignored and never committed. <a href="@ROOT@assets/gen_platform.goose" download>Download gen_platform.goose</a>.</p>
+</section>
+<section>
+  <h2 id="environment">Environment variables</h2>
+  <div class="table-scroll"><table>
+    <thead><tr><th>Variable</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>GOOSE_HOME</code></td><td>Where Goose keeps fetched packages. Mise sets it to <code>.artifacts/goose</code> inside the checkout.</td></tr>
+      <tr><td><code>AUKIO_NATIVE</code></td><td>Set to <code>0</code> to make <code>test:unit</code> skip the native backend on a machine without a C compiler. Any other value, or none, builds and runs native executables too.</td></tr>
+      <tr><td><code>AUKIO_FETCH_REF</code></td><td>A tag or commit of <code>nicodes/aukio</code>. When set, <code>test:integration</code> also imports Aukio over git at that commit, through Goose's package manager, and runs it.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+<section>
+  <h2 id="troubleshooting">Troubleshooting</h2>
+  <h3 id="missing-platform">cannot find the module platform.aukio</h3>
+  <p>The program imports <code>platform.aukio</code> and the generated file does not exist. Run <code>mise run setup</code> in a checkout, or run the generator for your own program directory as shown above.</p>
+  <figure class="output"><figcaption class="command-bar"><span class="terminal-prompt" aria-hidden="true">$</span><code>goose run main.goose</code></figcaption><pre>main.goose:2: error: cannot find the module platform.aukio, looked for
+    /path/to/program/platform/aukio.goose</pre></figure>
+  <h3 id="redundant-reference">warning: redundant &amp;</h3>
+  <p>Passing a global such as a channel to <code>aukio::send</code> or <code>aukio::recv</code> prints <code>warning: redundant &amp;: jobs binds by reference here without it</code>. It is harmless: a coroutine must take such a parameter by reference, and the warning appears anyway.</p>
+  <h3 id="sdl-headers">The Goose build asks for X11 or Wayland</h3>
+  <p>The compiler is built with every bundled package, and one of them builds SDL, which needs window-system headers even though Aukio never opens a window. Install the packages listed above.</p>
+</section>

@@ -1,0 +1,33 @@
+{
+  "name": "Aukio",
+  "url": "https://nicodes.github.io/aukio/",
+  "repository": "https://github.com/nicodes/aukio",
+  "description": "An async runtime for Goose: coroutine tasks in a typed task table, timers, select and join, channels, child processes, file-system calls safe against links, and a deterministic simulation backend.",
+  "pages": [
+    {"slug": "start", "label": "Quickstart"},
+    {"slug": "guide", "label": "Guides", "grouped": true},
+    {"slug": "api", "label": "API"},
+    {"slug": "benchmarks", "label": "Benchmarks"},
+    {"slug": "commands", "label": "Commands"}
+  ],
+  "assets": {
+    "hello-main.goose": "../downloads/hello-main.goose",
+    "hello-tasks.goose": "../downloads/hello-tasks.goose",
+    "echo-main.goose": "../downloads/echo-main.goose",
+    "echo-tasks.goose": "../downloads/echo-tasks.goose",
+    "client-main.goose": "../downloads/client-main.goose",
+    "client-tasks.goose": "../downloads/client-tasks.goose",
+    "gameloop-main.goose": "../downloads/gameloop-main.goose",
+    "gameloop-tasks.goose": "../downloads/gameloop-tasks.goose",
+    "timeouts-main.goose": "../downloads/timeouts-main.goose",
+    "timeouts-tasks.goose": "../downloads/timeouts-tasks.goose",
+    "channels-main.goose": "../downloads/channels-main.goose",
+    "channels-tasks.goose": "../downloads/channels-tasks.goose",
+    "simulation-main.goose": "../downloads/simulation-main.goose",
+    "simulation-tasks.goose": "../downloads/simulation-tasks.goose",
+    "supervisor-engine.goose": "../downloads/supervisor-engine.goose",
+    "supervisor-main.goose": "../downloads/supervisor-main.goose",
+    "supervisor-tasks.goose": "../downloads/supervisor-tasks.goose",
+    "gen_platform.goose": "../downloads/gen_platform.goose"
+  }
+}
